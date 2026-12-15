@@ -9,13 +9,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// One file. Its folder's path is stored once in `Scan::dirs`, which keeps millions of files small.
+/// One file, in 24 bytes. Its folder's path is stored once in `Scan::dirs` and its name in
+/// `Scan::names`, which keeps millions of files small (a C: drive has about 3 million).
 pub struct FileEntry {
-    pub dir: u32,
-    pub name: Box<OsStr>,
     pub size: u64,
+    pub dir: u32,
     /// Seconds since 1970; 0 when unknown.
-    pub modified: u64,
+    // shortcut: u32 seconds run out in 2106, switch to u64 before then.
+    pub modified: u32,
+    /// Where the name starts in `Scan::names` (in its batch while scanning).
+    name_at: u32,
+    name_len: u16,
 }
 
 pub struct Dir {
@@ -29,10 +33,15 @@ pub struct Scan {
     pub root: PathBuf,
     pub dirs: Vec<Dir>,
     pub files: Vec<FileEntry>,
+    /// Every file name, back to back, as `OsStr::as_encoded_bytes` gives them.
+    // shortcut: u32 offsets cap all names at 4 GB together (about 200 million files); use u64 past that.
+    names: Vec<u8>,
 }
 
-/// The files directly inside one folder, as the walk finds them.
-type Batch = (PathBuf, Vec<FileEntry>);
+/// The files directly inside one folder, as the walk finds them, with their names.
+// Measured on 2.9 million files: copying these into one list at the end leaves less behind
+// than adding to one shared list as the walk goes (245 MB against 277 MB).
+type Batch = (PathBuf, Vec<u8>, Vec<FileEntry>);
 
 /// Walks `root` on all CPU cores. Folders we can't read (no permission) and links are skipped.
 pub fn scan(root: &Path, progress: &AtomicUsize) -> Scan {
@@ -48,6 +57,7 @@ fn walk<'s>(
     progress: &'s AtomicUsize,
 ) {
     let mut files = Vec::new();
+    let mut names = Vec::new();
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
@@ -57,17 +67,20 @@ fn walk<'s>(
         } else if kind.is_file() {
             // Free on Windows: the size and date come with the folder listing.
             let Ok(meta) = entry.metadata() else { continue };
+            let name = entry.file_name();
             files.push(FileEntry {
                 dir: 0, // set in Scan::build
-                name: entry.file_name().into_boxed_os_str(),
+                name_at: names.len() as u32,
+                name_len: name.len() as u16, // a name is at most 255 UTF-16 units
                 size: meta.len(),
-                modified: meta.modified().map_or(0, secs),
+                modified: meta.modified().map_or(0, secs) as u32,
             });
+            names.extend_from_slice(name.as_encoded_bytes());
         }
     }
     progress.fetch_add(files.len(), Ordering::Relaxed);
     if let Ok(mut b) = batches.lock() {
-        b.push((dir, files));
+        b.push((dir, names, files));
     }
 }
 
@@ -102,10 +115,17 @@ impl Scan {
             index.insert(path.to_path_buf(), i);
             i
         }
-        let mut files = Vec::with_capacity(batches.iter().map(|b| b.1.len()).sum());
-        for (dir, batch) in batches {
+        let mut files = Vec::with_capacity(batches.iter().map(|b| b.2.len()).sum());
+        let mut names = Vec::with_capacity(batches.iter().map(|b| b.1.len()).sum());
+        for (dir, batch_names, batch) in batches {
             let d = intern(&dir, root, &mut dirs, &mut index);
-            files.extend(batch.into_iter().map(|f| FileEntry { dir: d, ..f }));
+            let base = names.len() as u32;
+            names.extend_from_slice(&batch_names);
+            files.extend(batch.into_iter().map(|f| FileEntry {
+                dir: d,
+                name_at: base + f.name_at,
+                ..f
+            }));
         }
         for f in &files {
             let mut at = Some(f.dir);
@@ -118,11 +138,19 @@ impl Scan {
             root: root.to_path_buf(),
             dirs,
             files,
+            names,
         }
     }
 
+    pub fn name(&self, f: &FileEntry) -> &OsStr {
+        let at = f.name_at as usize;
+        let bytes = &self.names[at..at + f.name_len as usize];
+        // SAFETY: exactly the bytes one OsStr gave `as_encoded_bytes` in `walk`.
+        unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }
+    }
+
     pub fn path(&self, f: &FileEntry) -> PathBuf {
-        self.dirs[f.dir as usize].path.join(&*f.name)
+        self.dirs[f.dir as usize].path.join(self.name(f))
     }
 
     fn find_dir(&self, path: &Path) -> Option<u32> {
@@ -174,7 +202,7 @@ impl Scan {
             return Vec::new();
         }
         let now = secs(now);
-        let days_old = |f: &FileEntry| now.saturating_sub(f.modified) / DAY.as_secs();
+        let days_old = |f: &FileEntry| now.saturating_sub(f.modified as u64) / DAY.as_secs();
         let mut found: Vec<(u8, &FileEntry)> = self
             .files
             .iter()
@@ -187,10 +215,10 @@ impl Scan {
             .filter(|f| {
                 filter
                     .kind
-                    .is_none_or(|k| crate::tidy::kind(Path::new(&f.name)) == Some(k))
+                    .is_none_or(|k| crate::tidy::kind(Path::new(self.name(f))) == Some(k))
             })
             .filter_map(|f| {
-                let name = f.name.to_string_lossy().to_lowercase();
+                let name = self.name(f).to_string_lossy().to_lowercase();
                 let rank = if q.is_empty() || name == q {
                     0
                 } else if Path::new(&name).file_stem() == Some(OsStr::new(&q)) {
@@ -219,7 +247,7 @@ impl Scan {
 
     pub fn suggest(&self, downloads: &Path, now: SystemTime) -> Suggestions {
         let now = secs(now);
-        let age = |f: &FileEntry| Duration::from_secs(now.saturating_sub(f.modified));
+        let age = |f: &FileEntry| Duration::from_secs(now.saturating_sub(f.modified as u64));
         let candidates: Vec<(PathBuf, &FileEntry)> = self
             .files
             .iter()
@@ -387,20 +415,26 @@ mod tests {
 
     /// A scan made from (path, size, days old) rows instead of a real disk.
     fn scan_of(root: &str, files: &[(&str, u64, u64)], now: SystemTime) -> Scan {
-        let mut batches: HashMap<PathBuf, Vec<FileEntry>> = HashMap::new();
+        let mut folders: HashMap<PathBuf, (Vec<u8>, Vec<FileEntry>)> = HashMap::new();
         for &(path, size, days_old) in files {
             let p = Path::new(path);
-            batches
+            let (names, entries) = folders
                 .entry(p.parent().unwrap().to_path_buf())
-                .or_default()
-                .push(FileEntry {
-                    dir: 0,
-                    name: p.file_name().unwrap().into(),
-                    size,
-                    modified: secs(now - DAY * days_old as u32),
-                });
+                .or_default();
+            let name = p.file_name().unwrap().as_encoded_bytes();
+            entries.push(FileEntry {
+                dir: 0,
+                name_at: names.len() as u32,
+                name_len: name.len() as u16,
+                size,
+                modified: secs(now - DAY * days_old as u32) as u32,
+            });
+            names.extend_from_slice(name);
         }
-        Scan::build(Path::new(root), batches.into_iter().collect())
+        Scan::build(
+            Path::new(root),
+            folders.into_iter().map(|(d, (n, f))| (d, n, f)).collect(),
+        )
     }
 
     #[test]
@@ -571,10 +605,18 @@ mod tests {
         let start = std::time::Instant::now();
         let s = scan(&root, &AtomicUsize::new(0));
         println!(
-            "{} files in {:.1?}, {} more memory",
+            "{} files and {} folders in {:.1?}, {} more memory",
             s.files.len(),
+            s.dirs.len(),
             start.elapsed(),
             human(mem().saturating_sub(before))
+        );
+        let dir_bytes: usize = s.dirs.iter().map(|d| d.path.as_os_str().len() + 48).sum();
+        println!(
+            "data: files {}, names {}, folders {}",
+            human((s.files.capacity() * size_of::<FileEntry>()) as u64),
+            human(s.names.capacity() as u64),
+            human(dir_bytes as u64)
         );
     }
 

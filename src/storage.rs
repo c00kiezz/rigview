@@ -153,6 +153,18 @@ impl Storage {
         }
     }
 
+    /// Frees the scan, keeping where it was so Storage scans it again when it opens.
+    pub fn release(&mut self) {
+        if self.scan.take().is_some() {
+            self.rows = Vec::new();
+            self.rows_for = None;
+            self.results = Vec::new();
+            self.results_for = None;
+            self.suggestions = None;
+            self.auto_scan = true;
+        }
+    }
+
     fn start_scan(&mut self) {
         let mut root = self.root.trim().to_string();
         if root.ends_with(':') {

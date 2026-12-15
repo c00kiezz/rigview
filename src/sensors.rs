@@ -12,8 +12,8 @@ pub struct Sensors {
 }
 
 impl Sensors {
-    /// Starts reading every 2 seconds and repaints `ctx` when new readings arrive.
-    pub fn start(ctx: eframe::egui::Context) -> Self {
+    /// Starts reading every 2 seconds.
+    pub fn start() -> Self {
         let latest = Arc::new(Mutex::new(Temps::default()));
         let shared = latest.clone();
         std::thread::spawn(move || {
@@ -28,8 +28,8 @@ impl Sensors {
                     windows::lhm_temps(&mut lhm),
                     board_temps(board.as_ref()),
                 );
+                // No repaint here: Home redraws every second while it's on screen.
                 *shared.lock().unwrap() = temps;
-                ctx.request_repaint();
                 std::thread::sleep(Duration::from_secs(2));
             }
         });

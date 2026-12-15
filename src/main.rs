@@ -61,6 +61,8 @@ struct App {
     visits: u32,
     /// Started by Windows at sign-in: hide in the tray once eframe has shown the window.
     start_hidden: bool,
+    /// Whether the last frame found the window hidden in the tray.
+    in_tray: bool,
 }
 
 impl eframe::App for App {
@@ -79,6 +81,27 @@ impl eframe::App for App {
             self.start_hidden = false;
             tray::hide_app();
         }
+        // In the tray nobody sees the window: draw nothing, and let go of the Storage scan
+        // (hundreds of MB on a full drive; it scans again when Storage opens). One frame every
+        // 30 s keeps eframe autosaving the history.
+        if let Some(h) = self.hwnd
+            && !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h) }.as_bool()
+        {
+            if !std::mem::replace(&mut self.in_tray, true) {
+                self.storage.release();
+                // Hand idle pages back to Windows; they come back if a frame needs them.
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentProcess, SetProcessWorkingSetSize,
+                    };
+                    let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                }
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(30));
+            return;
+        }
+        self.in_tray = false;
         let p = theme::palette(ui.ctx());
         let dark = ui.visuals().dark_mode;
         let look = self.settings.settings.look;
@@ -255,7 +278,7 @@ fn main() -> eframe::Result {
                 window::install(h, &cc.egui_ctx);
             }
             let tray = hwnd.and_then(tray::Tray::new);
-            let sensors = sensors::Sensors::start(cc.egui_ctx.clone());
+            let sensors = sensors::Sensors::start();
             if let Some(t) = &tray {
                 alerts::watch(sensors.clone(), t.notifier(), settings.alerts_on.clone());
             }
@@ -279,6 +302,7 @@ fn main() -> eframe::Result {
                 actions,
                 settings,
                 start_hidden: in_tray && tray.is_some(),
+                in_tray: false,
                 tray,
                 hwnd,
                 backdrop: None,
