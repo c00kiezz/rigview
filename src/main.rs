@@ -22,6 +22,7 @@ mod tray;
 mod tweaks;
 mod updates;
 mod vram;
+mod widgets;
 mod window;
 
 use std::sync::atomic::Ordering;
@@ -56,6 +57,8 @@ struct App {
     /// The theme and mode the window backdrop was last set for, and whether Mica took.
     backdrop: Option<(theme::Look, bool)>,
     mica: bool,
+    /// Counts page changes, so each one plays the page's entrance again.
+    visits: u32,
     /// Started by Windows at sign-in: hide in the tray once eframe has shown the window.
     start_hidden: bool,
 }
@@ -137,8 +140,9 @@ impl eframe::App for App {
                 for (page, glyph, name) in pages {
                     let selected = self.page == page;
                     let r = nav_item(ui, selected, glyph, name, open > 0.5, p);
-                    if r.clicked() {
+                    if r.clicked() && self.page != page {
                         self.page = page;
+                        self.visits += 1;
                     }
                     if selected {
                         pill_y = Some(r.rect.center().y);
@@ -162,14 +166,21 @@ impl eframe::App for App {
         });
         egui::CentralPanel::default()
             .frame(content_frame)
-            .show(ui, |ui| match self.page {
-                Page::Home => self.home.ui(ui),
-                Page::Storage => self.storage.ui(ui),
-                Page::Apps => self.apps.ui(ui),
-                Page::Health => self.health.ui(ui),
-                Page::Tweaks => self.tweaks.ui(ui),
-                Page::Actions => self.actions.ui(ui),
-                Page::Settings => self.settings.ui(ui, self.tray.is_some()),
+            .show(ui, |ui| {
+                // The new page fades in as it rises 12px into place.
+                let id = Id::unique(("page", self.visits));
+                let t = widgets::entrance(ui, id, 0.0, widgets::MED);
+                ui.multiply_opacity(t);
+                ui.add_space((1.0 - t) * 12.0);
+                match self.page {
+                    Page::Home => self.home.ui(ui),
+                    Page::Storage => self.storage.ui(ui),
+                    Page::Apps => self.apps.ui(ui),
+                    Page::Health => self.health.ui(ui),
+                    Page::Tweaks => self.tweaks.ui(ui),
+                    Page::Actions => self.actions.ui(ui),
+                    Page::Settings => self.settings.ui(ui, self.tray.is_some()),
+                }
             });
     }
 
@@ -258,6 +269,7 @@ fn main() -> eframe::Result {
                 hwnd,
                 backdrop: None,
                 mica: false,
+                visits: 0,
             }))
         }),
     )
@@ -292,10 +304,8 @@ fn nav_item(
     // Windows 11's subtle fills: a faint wash of the text color.
     let wash = if selected {
         0.07
-    } else if r.hovered() {
-        0.045
     } else {
-        0.0
+        0.045 * widgets::hover(ui, &r)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, p.text.gamma_multiply(wash));
