@@ -321,22 +321,24 @@ fn row_ui(
         // Labels don't take clicks, so a click anywhere on the row opens an expander.
         ui.add(Label::new(icon.into().size(16.0)).selectable(false));
         ui.add_space(4.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let strong = egui::FontFamily::Name(SEMIBOLD.into());
-            ui.add(
-                Label::new(RichText::new(title).family(strong))
-                    .selectable(false)
-                    .truncate(),
-            );
-            if !hint.is_empty() {
+        let strong = egui::FontFamily::Name(SEMIBOLD.into());
+        let title = Label::new(RichText::new(title).family(strong))
+            .selectable(false)
+            .truncate();
+        if hint.is_empty() {
+            // Alone, the title sits in the middle like the icon and the control.
+            ui.add(title);
+        } else {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(title);
                 ui.add(
                     Label::new(RichText::new(hint).small().weak())
                         .selectable(false)
                         .truncate(),
                 );
-            }
-        });
+            });
+        }
     });
     r
 }
