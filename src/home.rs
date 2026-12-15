@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use sysinfo::{Disks, Gpus, Networks, ProcessesToUpdate, System};
 
+use crate::health::checks::Level;
 use crate::scan::human;
-use crate::sensors::{Part, Sensors};
+use crate::sensors::{Part, Reading, Sensors};
 use crate::theme::{self, caption, card, palette};
 use crate::vram::VramCounter;
 use crate::widgets;
@@ -89,7 +90,8 @@ impl Home {
             (self.nets.values().map(|n| n.transmitted()).sum::<u64>() as f64 / elapsed) as u64;
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    /// Draws Home. Returns true when "Open Health" was clicked.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> bool {
         if self
             .last
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
@@ -97,114 +99,109 @@ impl Home {
             self.refresh();
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let p = palette(ui.ctx());
+        let temps = self.temps.latest();
+        let drives: Vec<(String, u64, u64)> = self
+            .disks
+            .iter()
+            .map(|d| (mount(d), d.available_space(), d.total_space()))
+            .collect();
+        let mem = self.mem.back().copied().unwrap_or(0.0);
+        let found = issues(&drives, &temps.readings, mem);
+        let (level, headline, detail) = summary(&found);
+        let mut open_health = false;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             theme::page_title(ui, "Home");
+            let (glyph, color) = match level {
+                Level::Bad => (icon::WARNING_OCTAGON, p.danger),
+                Level::Warn => (icon::WARNING, p.warn),
+                Level::Good | Level::Unknown => (icon::CHECK_CIRCLE, p.good),
+            };
+            widgets::row(
+                ui,
+                egui::RichText::new(glyph).color(color),
+                headline,
+                &detail,
+                |ui| {
+                    open_health = ui
+                        .button(format!("Open Health  {}", icon::CARET_RIGHT))
+                        .clicked();
+                },
+            );
+            ui.add_space(8.0);
 
-            // Tiles wrap into as many columns as fit, and stretch to fill the row when there are few.
-            let gap = 12.0;
-            let tiles = (3 + self.gpus.len()) as f32;
-            let columns = ((ui.available_width() + gap) / (280.0 + gap))
-                .floor()
-                .clamp(1.0, tiles);
-            let tile_w = (ui.available_width() - gap * (columns - 1.0)) / columns - 1.0;
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-            ui.horizontal_wrapped(|ui| {
-                let cpu = self.cpu.back().copied().unwrap_or(0.0);
-                tile(
-                    ui,
-                    0,
-                    tile_w,
-                    icon::CPU,
-                    "CPU",
-                    cpu,
-                    &format!("{} threads", self.sys.cpus().len()),
-                    &self.cpu,
-                    Some(100.0),
-                    pct,
-                );
-
-                let mem = self.mem.back().copied().unwrap_or(0.0);
-                let mem_sub = format!(
-                    "{} of {}",
-                    human(self.sys.used_memory()),
-                    human(self.sys.total_memory())
-                );
-                tile(
-                    ui,
-                    1,
-                    tile_w,
-                    icon::MEMORY,
-                    "Memory",
-                    mem,
-                    &mem_sub,
-                    &self.mem,
-                    Some(100.0),
-                    pct,
-                );
-
-                for (n, (g, history)) in self.gpus.iter().zip(&self.gpu).enumerate() {
-                    let usage = history.back().copied().unwrap_or(0.0);
-                    // sysinfo's own "used" was wrong (0 MB) on NVIDIA, so it comes from Windows' counter.
-                    let used = self.vram_used.get(model(g)).copied();
-                    let sub = match (used, g.total_memory()) {
-                        (Some(used), Some(total)) => {
-                            format!("{} · {} of {} VRAM", model(g), human(used), human(total))
-                        }
-                        (_, Some(total)) => format!("{} · {} VRAM", model(g), human(total)),
-                        _ => model(g).to_string(),
-                    };
-                    tile(
-                        ui,
-                        2 + n,
-                        tile_w,
-                        icon::GRAPHICS_CARD,
-                        "GPU",
-                        usage,
-                        &sub,
-                        history,
-                        Some(100.0),
-                        pct,
-                    );
-                }
-
-                tile(
-                    ui,
-                    2 + self.gpus.len(),
-                    tile_w,
-                    icon::WIFI_HIGH,
-                    "Network",
-                    self.down as f32,
-                    &format!(
-                        "{} down   {} {}/s up",
-                        icon::ARROW_DOWN,
-                        icon::ARROW_UP,
-                        human(self.up)
+            let mut tiles = vec![
+                Tile {
+                    icon: icon::CPU,
+                    title: "Processor",
+                    value: self.cpu.back().copied().unwrap_or(0.0),
+                    detail: format!("{} threads", self.sys.cpus().len()),
+                    history: &self.cpu,
+                    max: Some(100.0),
+                    fmt: pct,
+                },
+                Tile {
+                    icon: icon::MEMORY,
+                    title: "Memory",
+                    value: mem,
+                    detail: format!(
+                        "{} of {}",
+                        human(self.sys.used_memory()),
+                        human(self.sys.total_memory())
                     ),
-                    &self.down_hist,
-                    None,
-                    |v| format!("{}/s", human(v as u64)),
-                );
+                    history: &self.mem,
+                    max: Some(100.0),
+                    fmt: pct,
+                },
+            ];
+            for (g, history) in self.gpus.iter().zip(&self.gpu) {
+                // sysinfo's own "used" was wrong (0 MB) on NVIDIA, so it comes from Windows' counter.
+                let used = self.vram_used.get(model(g)).copied();
+                let detail = match (used, g.total_memory()) {
+                    (Some(used), Some(total)) => {
+                        format!("{} · {} of {} VRAM", model(g), human(used), human(total))
+                    }
+                    (_, Some(total)) => format!("{} · {} VRAM", model(g), human(total)),
+                    _ => model(g).to_string(),
+                };
+                tiles.push(Tile {
+                    icon: icon::GRAPHICS_CARD,
+                    title: "Graphics",
+                    value: history.back().copied().unwrap_or(0.0),
+                    detail,
+                    history,
+                    max: Some(100.0),
+                    fmt: pct,
+                });
+            }
+            tiles.push(Tile {
+                icon: icon::WIFI_HIGH,
+                title: "Network",
+                value: self.down as f32,
+                detail: format!(
+                    "{} down   {} {}/s up",
+                    icon::ARROW_DOWN,
+                    icon::ARROW_UP,
+                    human(self.up)
+                ),
+                history: &self.down_hist,
+                max: None,
+                fmt: rate,
             });
 
-            ui.add_space(4.0);
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                caption(ui, icon::APP_WINDOW, "Busiest apps");
-                egui::Grid::new("busiest")
-                    .num_columns(3)
-                    .min_col_width(120.0)
-                    .show(ui, |ui| {
-                        for app in &self.busiest {
-                            ui.label(&app.name);
-                            ui.label(format!("{:.1}% CPU", app.cpu));
-                            ui.weak(human(app.memory));
-                            ui.end_row();
-                        }
-                    });
-            });
+            // Two tiles a row, or one on a narrow window. Columns, not a wrapping row:
+            // egui can't wrap a card it hasn't measured yet, so those ran off the edge.
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            let columns = if ui.available_width() >= 560.0 { 2 } else { 1 };
+            for (r, pair) in tiles.chunks(columns).enumerate() {
+                ui.columns(columns, |cols| {
+                    for (c, (t, col)) in pair.iter().zip(cols).enumerate() {
+                        tile(col, r * columns + c, t);
+                    }
+                });
+            }
 
-            ui.add_space(4.0);
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 caption(ui, icon::HARD_DRIVES, "Drives");
@@ -212,86 +209,72 @@ impl Home {
                     let (total, free) = (d.total_space(), d.available_space());
                     let used = 1.0 - free as f32 / total.max(1) as f32;
                     ui.horizontal(|ui| {
-                        ui.strong(format!(
-                            "{}  {}",
-                            d.mount_point().display(),
-                            d.name().to_string_lossy()
-                        ));
+                        ui.strong(format!("{}  {}", mount(d), d.name().to_string_lossy()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.weak(format!("{} free of {}", human(free), human(total)));
                         });
                     });
-                    let p = palette(ui.ctx());
-                    let (color, status) = match used {
-                        u if u >= 0.95 => (p.danger, Some("Almost full")),
-                        u if u >= 0.85 => (p.warn, Some("Getting full")),
-                        _ => (p.series, None),
+                    let (color, status) = match drive_level(free, total) {
+                        Level::Bad => (p.danger, Some("Almost full")),
+                        Level::Warn => (p.warn, Some("Getting full")),
+                        Level::Good | Level::Unknown => (p.accent, None),
                     };
                     theme::bar(ui, used, color);
                     if let Some(status) = status {
                         ui.label(format!("{}  {status}", icon::WARNING));
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                 }
             });
 
-            ui.add_space(4.0);
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                caption(ui, icon::THERMOMETER, "Temperatures");
-                let temps = self.temps.latest();
-                let p = palette(ui.ctx());
-                for r in &temps.readings {
-                    ui.horizontal(|ui| {
-                        let part_icon = match r.part {
-                            Part::Cpu => icon::CPU,
-                            Part::Gpu => icon::GRAPHICS_CARD,
-                            Part::Drive => icon::HARD_DRIVES,
-                            Part::Board | Part::Other => icon::THERMOMETER,
-                        };
-                        ui.label(format!("{part_icon}  {}", r.name));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.strong(format!("{:.0} °C", r.celsius));
-                            // Status is always spelled out; the colored icon only supports it.
-                            if r.celsius >= 95.0 {
-                                ui.label("Very hot");
-                                ui.colored_label(p.danger, icon::FIRE);
-                            } else if r.celsius >= 85.0 {
-                                ui.label("Hot");
-                                ui.colored_label(p.warn, icon::FIRE);
-                            }
-                        });
-                    });
-                }
-                for hint in &temps.hints {
-                    ui.weak(hint);
-                }
-                if temps
-                    .hints
-                    .iter()
-                    .any(|h| h.contains("install LibreHardwareMonitor"))
-                    && ui
-                        .link(format!(
-                            "{}  Get LibreHardwareMonitor (free)",
-                            icon::ARROW_SQUARE_OUT
-                        ))
-                        .clicked()
-                {
-                    let _ = crate::open(
-                        "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases",
-                    );
-                }
-            });
+            if columns == 2 {
+                ui.columns(2, |cols| {
+                    temps_tile(&mut cols[0], &temps);
+                    busiest_tile(&mut cols[1], &self.busiest);
+                });
+            } else {
+                temps_tile(ui, &temps);
+                busiest_tile(ui, &self.busiest);
+            }
         });
+        open_health
     }
+}
+
+/// One live stat on Home.
+struct Tile<'a> {
+    icon: &'static str,
+    title: &'static str,
+    value: f32,
+    detail: String,
+    history: &'a VecDeque<f32>,
+    max: Option<f32>,
+    /// The number and its unit, drawn smaller and muted.
+    fmt: fn(f32) -> (String, String),
 }
 
 fn model(g: &sysinfo::Gpu) -> &str {
     g.model().unwrap_or("Graphics card")
 }
 
-fn pct(v: f32) -> String {
-    format!("{v:.0}%")
+/// "C:" for the drive mounted at `C:\`.
+fn mount(d: &sysinfo::Disk) -> String {
+    d.mount_point()
+        .to_string_lossy()
+        .trim_end_matches('\\')
+        .to_string()
+}
+
+fn pct(v: f32) -> (String, String) {
+    (format!("{v:.0}"), "%".into())
+}
+
+fn rate(v: f32) -> (String, String) {
+    let text = human(v as u64);
+    match text.split_once(' ') {
+        Some((n, unit)) => (n.to_string(), format!("{unit}/s")),
+        None => (text, "/s".into()),
+    }
 }
 
 fn push(history: &mut VecDeque<f32>, value: f32) {
@@ -301,57 +284,176 @@ fn push(history: &mut VecDeque<f32>, value: f32) {
     history.push_back(value);
 }
 
-/// One stat: caption, big current value, a detail line and a chart of the last minute.
+/// Under 5% free is almost full; under 20% free is getting full.
+fn drive_level(free: u64, total: u64) -> Level {
+    if total == 0 {
+        return Level::Unknown;
+    }
+    match free as f64 / total as f64 {
+        f if f < 0.05 => Level::Bad,
+        f if f < 0.20 => Level::Warn,
+        _ => Level::Good,
+    }
+}
+
+/// What's worth a look, the urgent things first. `drives` are (name, free, total bytes).
+fn issues(drives: &[(String, u64, u64)], temps: &[Reading], memory: f32) -> Vec<(Level, String)> {
+    let mut found = Vec::new();
+    for (name, free, total) in drives {
+        match drive_level(*free, *total) {
+            Level::Bad => found.push((Level::Bad, format!("{name} is almost full"))),
+            Level::Warn => found.push((Level::Warn, format!("{name} is getting full"))),
+            Level::Good | Level::Unknown => {}
+        }
+    }
+    for r in temps
+        .iter()
+        .filter(|r| matches!(r.part, Part::Cpu | Part::Gpu))
+    {
+        if r.celsius >= 95.0 {
+            found.push((Level::Bad, format!("{} is very hot", r.name)));
+        } else if r.celsius >= 85.0 {
+            found.push((Level::Warn, format!("{} is hot", r.name)));
+        }
+    }
+    if memory >= 90.0 {
+        found.push((Level::Warn, "Memory is nearly full".into()));
+    }
+    found.sort_by_key(|(level, _)| *level != Level::Bad);
+    found
+}
+
+/// The health summary's level, headline and detail line.
+fn summary(issues: &[(Level, String)]) -> (Level, &'static str, String) {
+    let level = issues.first().map_or(Level::Good, |i| i.0);
+    let headline = match level {
+        Level::Bad => "Something needs your attention",
+        Level::Warn => "Your PC is mostly fine",
+        Level::Good | Level::Unknown => "Your PC is in good shape",
+    };
+    let detail = if issues.is_empty() {
+        "Nothing needs a look right now".to_string()
+    } else {
+        let things: Vec<&str> = issues.iter().map(|i| i.1.as_str()).collect();
+        things.join(" · ")
+    };
+    (level, headline, detail)
+}
+
+/// A stat tile: caption, big number, a detail line and a chart of the last minute.
 /// Tile `n` fades up 40 ms after the one before it, and its number glides between readings.
-#[allow(clippy::too_many_arguments)]
-fn tile(
-    ui: &mut egui::Ui,
-    n: usize,
-    width: f32,
-    icon: &str,
-    title: &str,
-    value: f32,
-    detail: &str,
-    history: &VecDeque<f32>,
-    max: Option<f32>,
-    fmt: fn(f32) -> String,
-) {
+fn tile(ui: &mut egui::Ui, n: usize, t: &Tile) {
+    let p = palette(ui.ctx());
     let id = egui::Id::unique(("tile", n));
     let delay = n as f32 * 0.04;
-    let shown = widgets::tween(ui, id.with("value"), value);
+    let rise = widgets::entrance(ui, id, delay, widgets::MED);
+    let shown = widgets::tween(ui, id.with("value"), t.value);
     let drawn = widgets::entrance(ui, id.with("draw"), delay, widgets::DRAW);
-    ui.scope(|ui| {
-        ui.multiply_opacity(widgets::entrance(ui, id, delay, widgets::MED));
-        card(ui, |ui| {
-            // The tile row is horizontal; the tile's own content stacks.
-            ui.vertical(|ui| {
-                ui.set_width(width - 34.0); // minus the card's margin and border
-                ui.spacing_mut().item_spacing.y = 4.0;
-                caption(ui, icon, title);
-                ui.label(
-                    egui::RichText::new(fmt(shown))
-                        .text_style(egui::TextStyle::Name(theme::HERO.into())),
-                );
-                ui.add(egui::Label::new(egui::RichText::new(detail).weak()).truncate());
-                ui.add_space(6.0);
-                sparkline(ui, history, max, fmt, drawn);
-            });
-        });
+    ui.add_space((1.0 - rise) * 12.0);
+    ui.multiply_opacity(rise);
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        caption(ui, t.icon, t.title);
+        let (number, unit) = (t.fmt)(shown);
+        let mut job = egui::text::LayoutJob::default();
+        let format = |font_id, color| egui::TextFormat {
+            font_id,
+            color,
+            valign: egui::Align::BOTTOM,
+            ..Default::default()
+        };
+        let hero = egui::TextStyle::Name(theme::HERO.into()).resolve(ui.style());
+        job.append(&number, 0.0, format(hero, p.text));
+        job.append(
+            &unit,
+            2.0,
+            format(egui::FontId::proportional(14.0), p.muted),
+        );
+        ui.label(job);
+        ui.add(egui::Label::new(egui::RichText::new(&t.detail).weak()).truncate());
+        ui.add_space(4.0);
+        sparkline(ui, t.history, t.max, t.fmt, drawn);
     });
 }
 
+fn temps_tile(ui: &mut egui::Ui, temps: &crate::sensors::Temps) {
+    let p = palette(ui.ctx());
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        caption(ui, icon::THERMOMETER, "Temperatures");
+        for r in &temps.readings {
+            ui.horizontal(|ui| {
+                let part_icon = match r.part {
+                    Part::Cpu => icon::CPU,
+                    Part::Gpu => icon::GRAPHICS_CARD,
+                    Part::Drive => icon::HARD_DRIVES,
+                    Part::Board | Part::Other => icon::THERMOMETER,
+                };
+                ui.add(egui::Label::new(format!("{part_icon}  {}", r.name)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.strong(format!("{:.0} °C", r.celsius));
+                    // Status is always spelled out; the colored icon only supports it.
+                    if r.celsius >= 95.0 {
+                        ui.label("Very hot");
+                        ui.colored_label(p.danger, icon::FIRE);
+                    } else if r.celsius >= 85.0 {
+                        ui.label("Hot");
+                        ui.colored_label(p.warn, icon::FIRE);
+                    }
+                });
+            });
+        }
+        for hint in &temps.hints {
+            ui.weak(hint);
+        }
+        if temps
+            .hints
+            .iter()
+            .any(|h| h.contains("install LibreHardwareMonitor"))
+            && ui
+                .link(format!(
+                    "{}  Get LibreHardwareMonitor (free)",
+                    icon::ARROW_SQUARE_OUT
+                ))
+                .clicked()
+        {
+            let _ = crate::open(
+                "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases",
+            );
+        }
+    });
+}
+
+fn busiest_tile(ui: &mut egui::Ui, busiest: &[crate::apps::App]) {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        caption(ui, icon::APP_WINDOW, "Busiest apps");
+        egui::Grid::new("busiest")
+            .num_columns(3)
+            .min_col_width(80.0)
+            .show(ui, |ui| {
+                for app in busiest {
+                    ui.add(egui::Label::new(&app.name).truncate());
+                    ui.label(format!("{:.1}% CPU", app.cpu));
+                    ui.weak(human(app.memory));
+                    ui.end_row();
+                }
+            });
+    });
+}
 /// Area chart of the last minute, drawn in from the left as `drawn` goes 0 to 1.
 /// Hover shows the value at that moment.
 fn sparkline(
     ui: &mut egui::Ui,
     values: &VecDeque<f32>,
     max: Option<f32>,
-    fmt: fn(f32) -> String,
+    fmt: fn(f32) -> (String, String),
     drawn: f32,
 ) {
     let p = palette(ui.ctx());
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
     let mut shown = rect;
     shown.set_width(rect.width() * drawn);
     let painter = ui.painter_at(shown);
@@ -404,7 +506,73 @@ fn sparkline(
             } else {
                 format!("{age} s ago")
             };
-            response.on_hover_text_at_pointer(format!("{}  ·  {when}", fmt(values[i])));
+            response.on_hover_text_at_pointer(format!("{}  ·  {when}", {
+                let (n, u) = fmt(values[i]);
+                n + &u
+            }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1 << 30;
+
+    fn temp(name: &str, part: Part, celsius: f32) -> Reading {
+        Reading {
+            name: name.into(),
+            part,
+            celsius,
+        }
+    }
+
+    #[test]
+    fn a_healthy_pc_says_so() {
+        let drives = [("C:".to_string(), 200 * GB, 500 * GB)];
+        let temps = [temp("CPU", Part::Cpu, 60.0)];
+        let (level, headline, detail) = summary(&issues(&drives, &temps, 40.0));
+        assert_eq!(level, Level::Good);
+        assert_eq!(headline, "Your PC is in good shape");
+        assert_eq!(detail, "Nothing needs a look right now");
+    }
+
+    #[test]
+    fn small_things_are_listed_and_urgent_ones_come_first() {
+        let drives = [
+            ("D:".to_string(), 90 * GB, 1000 * GB), // 9% free
+            ("C:".to_string(), 20 * GB, 500 * GB),  // 4% free
+        ];
+        let temps = [
+            temp("RTX 3060", Part::Gpu, 87.0),
+            // Drives run warm by design; only CPU and GPU heat counts.
+            temp("NVMe", Part::Drive, 99.0),
+        ];
+        let (level, headline, detail) = summary(&issues(&drives, &temps, 93.0));
+        assert_eq!(level, Level::Bad);
+        assert_eq!(headline, "Something needs your attention");
+        assert_eq!(
+            detail,
+            "C: is almost full · D: is getting full · RTX 3060 is hot · Memory is nearly full"
+        );
+    }
+
+    #[test]
+    fn only_warnings_mean_mostly_fine() {
+        let (level, headline, _) = summary(&issues(&[], &[temp("CPU", Part::Cpu, 85.0)], 0.0));
+        assert_eq!((level, headline), (Level::Warn, "Your PC is mostly fine"));
+    }
+
+    #[test]
+    fn a_drive_without_a_size_is_not_reported() {
+        assert_eq!(drive_level(0, 0), Level::Unknown);
+        assert!(issues(&[("E:".into(), 0, 0)], &[], 0.0).is_empty());
+    }
+
+    #[test]
+    fn rates_split_their_unit_off() {
+        assert_eq!(rate(1536.0), ("1.5".to_string(), "KB/s".to_string()));
+        assert_eq!(pct(42.4), ("42".to_string(), "%".to_string()));
     }
 }

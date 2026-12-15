@@ -1,6 +1,6 @@
 //! Health page: is anything wearing out or waiting, and how did the last day go.
 
-mod checks;
+pub mod checks;
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;

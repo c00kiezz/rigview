@@ -173,7 +173,12 @@ impl eframe::App for App {
                 ui.multiply_opacity(t);
                 ui.add_space((1.0 - t) * 12.0);
                 match self.page {
-                    Page::Home => self.home.ui(ui),
+                    Page::Home => {
+                        if self.home.ui(ui) {
+                            self.page = Page::Health;
+                            self.visits += 1;
+                        }
+                    }
                     Page::Storage => self.storage.ui(ui),
                     Page::Apps => self.apps.ui(ui),
                     Page::Health => self.health.ui(ui),
@@ -182,6 +187,12 @@ impl eframe::App for App {
                     Page::Settings => self.settings.ui(ui, self.tray.is_some()),
                 }
             });
+    }
+
+    /// Like Windows' own apps, every page opens at the top: egui's memory would bring back
+    /// old scroll positions (and open expanders) from the last run. Cleared at start too.
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
@@ -220,6 +231,8 @@ fn main() -> eframe::Result {
         "Rigview",
         options,
         Box::new(|cc| {
+            // eframe loads the last run's egui memory even when it no longer saves it.
+            cc.egui_ctx.memory_mut(|m| *m = egui::Memory::default());
             let actions = cc
                 .storage
                 .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
