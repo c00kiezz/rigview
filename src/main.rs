@@ -109,6 +109,7 @@ impl eframe::App for App {
                     ui.label(egui::RichText::new(icon::GAUGE).size(16.0).color(p.accent));
                     ui.label(egui::RichText::new("Rigview").size(12.0));
                 });
+                caption_buttons(ui, self.hwnd, focused);
             });
         // Like Windows 11's own apps: names beside the icons on a wide window, icons only on a narrow one.
         let wide = ui.ctx().content_rect().width() >= 1008.0;
@@ -251,7 +252,7 @@ fn main() -> eframe::Result {
                 _ => None,
             };
             if let Some(h) = hwnd {
-                window::install(h);
+                window::install(h, &cc.egui_ctx);
             }
             let tray = hwnd.and_then(tray::Tray::new);
             let sensors = sensors::Sensors::start(cc.egui_ctx.clone());
@@ -363,4 +364,97 @@ pub fn show_in_folder(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer")
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn();
+}
+
+/// Minimize, maximize and close at the top right, drawn by the app so every theme and an
+/// inactive window show them. Windows handles the maximize button's pointer (Snap layouts),
+/// so its look comes from `window::max_button`.
+fn caption_buttons(
+    ui: &mut egui::Ui,
+    hwnd: Option<windows::Win32::Foundation::HWND>,
+    focused: bool,
+) {
+    use window::{BUTTON_WIDTH, MaxButton, TITLE_HEIGHT};
+    let p = theme::palette(ui.ctx());
+    let screen = ui.ctx().content_rect();
+    let maximized = ui.ctx().input(|i| i.viewport().maximized == Some(true));
+    let painter = ui.painter().with_clip_rect(screen);
+    let ink = if focused { p.text } else { p.muted };
+    let wash = |amount: f32| p.text.gamma_multiply(amount);
+    let close_red = Color32::from_rgb(0xC4, 0x2B, 0x1C);
+    for (n, name) in ["Close", "Maximize", "Minimize"].into_iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(screen.right() - BUTTON_WIDTH * (n + 1) as f32, screen.top()),
+            egui::vec2(BUTTON_WIDTH, TITLE_HEIGHT),
+        );
+        let r = ui.interact(
+            rect,
+            egui::Id::unique(("caption", name)),
+            egui::Sense::click(),
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        let (hovered, pressed) = if name == "Maximize" {
+            let state = window::max_button();
+            (state != MaxButton::Idle, state == MaxButton::Pressed)
+        } else {
+            (r.hovered(), r.is_pointer_button_down_on())
+        };
+        let (fill, glyph) = match (name, hovered, pressed) {
+            ("Close", true, false) => (close_red, Color32::WHITE),
+            ("Close", true, true) => (close_red.gamma_multiply(0.9), Color32::WHITE),
+            (_, true, false) => (wash(0.06), ink),
+            (_, true, true) => (wash(0.04), ink),
+            _ => (Color32::TRANSPARENT, ink),
+        };
+        painter.rect_filled(rect, 0.0, fill);
+        let c = rect.center();
+        let line = |a: (f32, f32), b: (f32, f32)| {
+            painter.line_segment(
+                [c + egui::vec2(a.0, a.1), c + egui::vec2(b.0, b.1)],
+                egui::Stroke::new(1.0, glyph),
+            );
+        };
+        match name {
+            "Close" => {
+                line((-5.0, -5.0), (5.0, 5.0));
+                line((-5.0, 5.0), (5.0, -5.0));
+            }
+            "Minimize" => line((-5.0, 0.0), (5.0, 0.0)),
+            _ if maximized => {
+                // Restore: a square with another behind it.
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(c + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0)),
+                    1.0,
+                    egui::Stroke::new(1.0, glyph),
+                    egui::StrokeKind::Inside,
+                );
+                line((-3.0, -3.0), (-3.0, -5.0));
+                line((-3.0, -5.0), (5.0, -5.0));
+                line((5.0, -5.0), (5.0, 3.0));
+                line((5.0, 3.0), (3.0, 3.0));
+            }
+            _ => {
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0)),
+                    1.0,
+                    egui::Stroke::new(1.0, glyph),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        if r.clicked() {
+            match name {
+                "Close" => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                "Minimize" => ui
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                // Only reached through accessibility tools: Windows takes real clicks.
+                _ => {
+                    if let Some(h) = hwnd {
+                        window::toggle_maximized(h);
+                    }
+                }
+            }
+        }
+    }
 }
