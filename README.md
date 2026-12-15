@@ -2,7 +2,7 @@
 
 A fast, open-source control panel for your PC: live system stats, disk usage, file search and cleanup, in one lightweight native app written in Rust.
 
-> **Status: early planning.** Nothing works yet. Watch or star the repo to follow along.
+> **Status: v0.1 in progress.** Home, Storage and Quick actions work in a first version. There's no ready-made download yet, so for now you build it from source (see below).
 
 ## What it will do
 
