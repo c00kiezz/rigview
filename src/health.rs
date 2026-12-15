@@ -349,7 +349,7 @@ fn glyph(level: Level) -> &'static str {
 fn color(ui: &egui::Ui, level: Level) -> egui::Color32 {
     let p = palette(ui.ctx());
     match level {
-        Level::Good => p.accent,
+        Level::Good => p.good,
         Level::Warn => p.warn,
         Level::Bad => p.danger,
         Level::Unknown => p.muted,

@@ -144,7 +144,6 @@ fn main() -> eframe::Result {
         "Rigview",
         options,
         Box::new(|cc| {
-            theme::apply(&cc.egui_ctx);
             let actions = cc
                 .storage
                 .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
@@ -153,6 +152,7 @@ fn main() -> eframe::Result {
                 .storage
                 .and_then(|s| eframe::get_value(s, "settings"))
                 .unwrap_or_default();
+            theme::apply(&cc.egui_ctx, settings.look);
             cc.egui_ctx.set_theme(settings.theme);
             let settings = settings::SettingsPage::new(settings);
             let tray = match cc.window_handle().map(|h| h.as_raw()) {

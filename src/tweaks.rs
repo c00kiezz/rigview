@@ -173,7 +173,7 @@ impl TweaksPage {
             if t.group.advanced() {
                 let p = theme::palette(ui.ctx());
                 let (color, text) = match t.risk {
-                    Risk::Low => (p.accent, "Low risk"),
+                    Risk::Low => (p.good, "Low risk"),
                     Risk::Medium => (p.warn, "Medium risk"),
                     Risk::High => (p.danger, "High risk"),
                 };
@@ -360,7 +360,7 @@ impl TweaksPage {
 
 fn status_good(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
-        ui.colored_label(theme::palette(ui.ctx()).accent, icon::CHECK_CIRCLE);
+        ui.colored_label(theme::palette(ui.ctx()).good, icon::CHECK_CIRCLE);
         ui.label(text);
     });
 }

@@ -22,7 +22,7 @@ Rigview runs on Windows 10 and 11.
 | **Health** | Whether your drives are healthy and your battery is worn, how long since the last restart, Windows updates waiting or needing a restart, and CPU, memory and temperature over the last 24 hours |
 | **Tweaks** | Switch off Windows' tips, ads, tracking, web search, Copilot and Recall; tidy the taskbar and File Explorer; small speed-ups for gaming; pick a power plan; keep the PC awake; remove preinstalled apps. An **Advanced** tab adds in-depth speed tweaks (background services, search indexing, GPU scheduling, game priority, Memory integrity, animations, faster shut down) that each say what they cost and how risky they are, plus a restore point button. Every switch can be undone |
 | **Quick actions** | Free up space in one click (temporary files, crash reports, browser and shader caches), one click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
-| **Settings** | Light or dark theme, start with Windows, keep running in the tray, a notification when a drive is almost full or a CPU or GPU runs very hot, and Ctrl+Alt+R to bring Rigview up from anywhere |
+| **Settings** | Four themes (Windows, Graphite, Midnight, Sand), each in light and dark, start with Windows, keep running in the tray, a notification when a drive is almost full or a CPU or GPU runs very hot, and Ctrl+Alt+R to bring Rigview up from anywhere |
 
 ![Rigview's Storage page: the Windows folder broken down by size](docs/storage.png)
 
@@ -37,7 +37,12 @@ Rigview runs on Windows 10 and 11.
 - [x] **v0.7:** Tweaks: privacy and debloat switches you can undo, power plan, keep awake, remove preinstalled apps
 - [x] **v0.8:** Advanced tweaks: in-depth speed tweaks with risk levels, restore point, turn on every low-risk tweak at once
 - [x] **v0.9:** Quick wins: free up space in one click, search filters (size, date, type), global hotkey
-- [ ] **v0.10:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
+- [ ] **v0.10:** Design overhaul: a calm Windows 11 look ([design system](https://claude.ai/artifact/FzwcBg3AEzvi4cAx4LM5G1))
+  - [x] Four themes, each with its own colors and font, in light and dark
+  - [ ] Mica background, custom title bar and Windows 11 side rail
+  - [ ] Setting rows, live tiles and motion
+  - [ ] Every page redone, starting with Home
+- [ ] **v0.11:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
 
 Windows comes first. The code keeps Windows-only parts separate so other platforms can be added.
@@ -62,6 +67,8 @@ cargo run --release
 ## Thanks
 
 The Tweaks page uses the settings and Windows defaults documented by [Win11Debloat](https://github.com/Raphire/Win11Debloat) and [winutil](https://github.com/ChrisTitusTech/winutil), both MIT licensed. Rigview has its own implementation and is not affiliated with either.
+
+The Graphite, Midnight and Sand themes use [Inter](https://github.com/rsms/inter), [Manrope](https://github.com/googlefonts/manrope) and [IBM Plex Sans](https://github.com/IBM/plex), all under the SIL Open Font License 1.1 (see [assets/fonts](assets/fonts)).
 
 ## License
 
