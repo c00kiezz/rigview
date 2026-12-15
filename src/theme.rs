@@ -145,7 +145,8 @@ pub fn apply(ctx: &egui::Context) {
             v.widgets.noninteractive.fg_stroke.color = p.text;
             v.widgets.inactive.weak_bg_fill = p.raised;
             v.widgets.inactive.bg_fill = p.raised;
-            v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+            // Visible enough to find an empty checkbox on a card.
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.muted.gamma_multiply(0.6));
             v.widgets.hovered.weak_bg_fill = p.border;
             v.widgets.hovered.bg_fill = p.border;
             v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.muted);

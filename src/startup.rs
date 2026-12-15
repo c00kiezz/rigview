@@ -1,11 +1,12 @@
 //! Apps that start with Windows: the registry Run keys and the Startup folders,
 //! with the on/off state Task Manager and Settings keep under "StartupApproved".
-//! Read-only: switching apps on or off is left to Windows Settings.
+//! Read-only for other apps (switching them is left to Windows Settings); Rigview can
+//! add or remove only itself.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS};
 use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, PWSTR};
 
@@ -24,16 +25,73 @@ fn is_enabled(flags: Option<&[u8]>) -> bool {
 }
 
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "Rigview";
+
+/// Whether Windows will start Rigview when you sign in.
+pub fn rigview_starts() -> bool {
+    values(HKEY_CURRENT_USER, RUN).contains_key(NAME)
+        && is_enabled(
+            values(HKEY_CURRENT_USER, &format!(r"{APPROVED}\Run"))
+                .get(NAME)
+                .map(Vec::as_slice),
+        )
+}
+
+/// Adds or removes Rigview (started hidden in the tray) from your sign-in apps.
+pub fn set_rigview_starts(on: bool) -> windows::core::Result<()> {
+    if !on {
+        return set_value(RUN, NAME, None);
+    }
+    let exe = std::env::current_exe()?;
+    set_value(RUN, NAME, Some(&format!("\"{}\" --tray", exe.display())))?;
+    // Clears an "off" switch left by Task Manager, which would otherwise win.
+    set_value(&format!(r"{APPROVED}\Run"), NAME, None)
+}
+
+/// Writes a text value under HKEY_CURRENT_USER, or deletes it when `data` is `None`.
+fn set_value(path: &str, name: &str, data: Option<&str>) -> windows::core::Result<()> {
+    unsafe {
+        let Some(data) = data else {
+            let r = RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(path),
+                &HSTRING::from(name),
+            );
+            return if r == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                r.ok()
+            };
+        };
+        let mut key = HKEY::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(path),
+            None,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut key,
+            None,
+        )
+        .ok()?;
+        let wide: Vec<u8> = data
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let r = RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(&wide));
+        let _ = RegCloseKey(key);
+        r.ok()
+    }
+}
 
 pub fn list() -> Vec<Entry> {
     let mut out = Vec::new();
     let run_keys = [
-        (
-            HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            "Run",
-            false,
-        ),
+        (HKEY_CURRENT_USER, RUN, "Run", false),
         (
             HKEY_LOCAL_MACHINE,
             r"Software\Microsoft\Windows\CurrentVersion\Run",
@@ -169,6 +227,24 @@ mod tests {
         ])));
         assert!(!is_enabled(Some(&[7, 0, 0, 0])));
         assert!(is_enabled(Some(&[]))); // malformed: treat as never toggled
+    }
+
+    #[test]
+    fn a_value_written_reads_back_and_removing_it_leaves_nothing() {
+        let key = r"Software\Rigview-test";
+        let cmd = r#""C:\Program Files\Rigview\rigview.exe" --tray"#;
+        set_value(key, "Rigview", Some(cmd)).unwrap();
+        let written = values(HKEY_CURRENT_USER, key)
+            .get("Rigview")
+            .map(|d| utf16(d));
+        set_value(key, "Rigview", None).unwrap();
+        set_value(key, "Rigview", None).unwrap(); // already gone is fine
+        let left = values(HKEY_CURRENT_USER, key).len();
+        unsafe {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(key));
+        }
+        assert_eq!(written.as_deref(), Some(cmd));
+        assert_eq!(left, 0);
     }
 
     /// Manual check on a real PC: `cargo test live_startup -- --ignored --nocapture`
