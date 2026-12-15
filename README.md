@@ -17,12 +17,12 @@ Rigview runs on Windows 10 and 11.
 | Page | What it does |
 |------|--------------|
 | **Home** | Live CPU, memory, GPU and network charts, the busiest apps, free space per drive, and GPU temperature (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running) |
-| **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
+| **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, size, date and type, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
 | **Apps** | What's running grouped by app, with End task; switch startup apps on and off; every installed app with its size and Uninstall; and app updates in one click |
 | **Health** | Whether your drives are healthy and your battery is worn, how long since the last restart, Windows updates waiting or needing a restart, and CPU, memory and temperature over the last 24 hours |
 | **Tweaks** | Switch off Windows' tips, ads, tracking, web search, Copilot and Recall; tidy the taskbar and File Explorer; small speed-ups for gaming; pick a power plan; keep the PC awake; remove preinstalled apps. An **Advanced** tab adds in-depth speed tweaks (background services, search indexing, GPU scheduling, game priority, Memory integrity, animations, faster shut down) that each say what they cost and how risky they are, plus a restore point button. Every switch can be undone |
-| **Quick actions** | One click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
-| **Settings** | Light or dark theme, start with Windows, keep running in the tray, and a notification when a drive is almost full or a CPU or GPU runs very hot |
+| **Quick actions** | Free up space in one click (temporary files, crash reports, browser and shader caches), one click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
+| **Settings** | Light or dark theme, start with Windows, keep running in the tray, a notification when a drive is almost full or a CPU or GPU runs very hot, and Ctrl+Alt+R to bring Rigview up from anywhere |
 
 ![Rigview's Storage page: the Windows folder broken down by size](docs/storage.png)
 
@@ -36,7 +36,7 @@ Rigview runs on Windows 10 and 11.
 - [x] **v0.6:** Health: disk and battery health, 24-hour history of usage and temperatures, uptime and pending Windows updates
 - [x] **v0.7:** Tweaks: privacy and debloat switches you can undo, power plan, keep awake, remove preinstalled apps
 - [x] **v0.8:** Advanced tweaks: in-depth speed tweaks with risk levels, restore point, turn on every low-risk tweak at once
-- [ ] **v0.9:** Quick wins: free up space in one click, search filters (size, date, type), global hotkey
+- [x] **v0.9:** Quick wins: free up space in one click, search filters (size, date, type), global hotkey
 - [ ] **v0.10:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
 
@@ -45,7 +45,7 @@ Windows comes first. The code keeps Windows-only parts separate so other platfor
 ## Promises
 
 - **No telemetry.** Rigview never phones home.
-- **Cleanup never deletes for good.** Files you clean up go to the Recycle Bin, and you see the list first. Emptying the Recycle Bin always asks.
+- **Your files are never deleted for good.** Files you clean up go to the Recycle Bin, and you see the list first. Emptying the Recycle Bin always asks. Free up space only deletes temporary files and caches that Windows and apps make again, and shows how much each one holds first.
 - **No surprise system changes.** Anything that changes Windows asks you first, and nothing runs as admin unless you choose to.
 - **AI is opt-in.** It is off until you turn it on, and Rigview shows what it would send before sending it.
 

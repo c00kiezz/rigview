@@ -159,16 +159,39 @@ impl Scan {
         rows
     }
 
-    /// Files whose name contains `query`, ignoring case: (path, size).
-    /// Exact names first, then the name without extension, then names that start with the query.
-    pub fn search(&self, query: &str, limit: usize) -> Vec<(PathBuf, u64)> {
+    /// Files whose name contains `query`, ignoring case, that pass `filter`: (path, size).
+    /// Exact names first, then the name without extension, then names that start with the
+    /// query. With no query, every file that passes the filter, biggest first.
+    pub fn search(
+        &self,
+        query: &str,
+        filter: &Filter,
+        now: SystemTime,
+        limit: usize,
+    ) -> Vec<(PathBuf, u64)> {
         let q = query.to_lowercase();
+        if q.is_empty() && *filter == Filter::default() {
+            return Vec::new();
+        }
+        let now = secs(now);
+        let days_old = |f: &FileEntry| now.saturating_sub(f.modified) / DAY.as_secs();
         let mut found: Vec<(u8, &FileEntry)> = self
             .files
             .iter()
+            .filter(|f| f.size >= filter.min_size)
+            .filter(|f| match filter.age {
+                Age::Any => true,
+                Age::NewerThan(days) => f.modified != 0 && days_old(f) < days,
+                Age::OlderThan(days) => f.modified != 0 && days_old(f) >= days,
+            })
+            .filter(|f| {
+                filter
+                    .kind
+                    .is_none_or(|k| crate::tidy::kind(Path::new(&f.name)) == Some(k))
+            })
             .filter_map(|f| {
                 let name = f.name.to_string_lossy().to_lowercase();
-                let rank = if name == q {
+                let rank = if q.is_empty() || name == q {
                     0
                 } else if Path::new(&name).file_stem() == Some(OsStr::new(&q)) {
                     1
@@ -182,7 +205,11 @@ impl Scan {
                 Some((rank, f))
             })
             .collect();
-        found.sort_by_key(|(rank, _)| *rank);
+        if q.is_empty() {
+            found.sort_by_key(|(_, f)| std::cmp::Reverse(f.size));
+        } else {
+            found.sort_by_key(|(rank, _)| *rank);
+        }
         found
             .into_iter()
             .take(limit)
@@ -267,6 +294,25 @@ pub struct Suggestions {
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MB: u64 = 1024 * 1024;
+pub const GB: u64 = 1024 * MB;
+
+/// Narrows a search. The default lets every file through.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Filter {
+    pub min_size: u64,
+    pub age: Age,
+    /// A kind from `tidy::KINDS`, such as "Videos".
+    pub kind: Option<&'static str>,
+}
+
+/// When a file was last changed, in days.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Age {
+    #[default]
+    Any,
+    NewerThan(u64),
+    OlderThan(u64),
+}
 
 /// Groups of two or more files with identical contents, most wasted space first.
 fn find_duplicates(files: &[(PathBuf, u64)]) -> Vec<Vec<Item>> {
@@ -387,7 +433,7 @@ mod tests {
             ],
             SystemTime::now(),
         );
-        let found = s.search("holiday", 10);
+        let found = s.search("holiday", &Filter::default(), SystemTime::now(), 10);
         assert_eq!(found.len(), 1);
         assert!(found[0].0.ends_with("Holiday.JPG"));
     }
@@ -405,7 +451,7 @@ mod tests {
             SystemTime::now(),
         );
         let names: Vec<String> = s
-            .search("HOSTS", 10)
+            .search("HOSTS", &Filter::default(), SystemTime::now(), 10)
             .iter()
             .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
@@ -413,6 +459,50 @@ mod tests {
             names,
             ["hosts", "hosts.js", "hostsaccess.vim", "denyhosts.vim"]
         );
+    }
+
+    #[test]
+    fn filters_narrow_the_search_and_work_without_a_name() {
+        let now = SystemTime::now();
+        let s = scan_of(
+            r"C:\",
+            &[
+                (r"C:\v\trip.mp4", 2 * GB, 400),
+                (r"C:\v\trip-small.mp4", 5 * MB, 2),
+                (r"C:\d\trip.pdf", 3 * GB, 3),
+                (r"C:\d\old.iso", 4 * GB, 800),
+            ],
+            now,
+        );
+        let names = |q: &str, f: Filter| -> Vec<String> {
+            s.search(q, &f, now, 10)
+                .iter()
+                .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        let videos = Filter {
+            kind: Some("Videos"),
+            ..Filter::default()
+        };
+        assert_eq!(names("trip", videos), ["trip.mp4", "trip-small.mp4"]);
+        let big = Filter {
+            min_size: GB,
+            ..Filter::default()
+        };
+        // No name typed: every file that passes the filters, biggest first.
+        assert_eq!(names("", big), ["old.iso", "trip.pdf", "trip.mp4"]);
+        let recent = Filter {
+            age: Age::NewerThan(7),
+            ..Filter::default()
+        };
+        assert_eq!(names("trip", recent), ["trip.pdf", "trip-small.mp4"]);
+        let old = Filter {
+            age: Age::OlderThan(365),
+            ..big
+        };
+        assert_eq!(names("", old), ["old.iso", "trip.mp4"]);
+        // No name and no filter: nothing, not the whole drive.
+        assert!(names("", Filter::default()).is_empty());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 
-use crate::scan::{self, Item, Scan, Suggestions, human, thousands};
+use crate::scan::{self, Age, Filter, GB, Item, Scan, Suggestions, human, thousands};
 use crate::theme::{self, card, palette};
 use crate::tidy;
 use egui_phosphor::regular as icon;
@@ -40,8 +40,9 @@ pub struct Storage {
     rows_for: Option<PathBuf>,
     // Search
     query: String,
+    filter: Filter,
     results: Vec<(PathBuf, u64)>,
-    results_for: Option<String>,
+    results_for: Option<(String, Filter)>,
     // Cleanup
     suggestions: Option<Suggestions>,
     suggesting: Option<Receiver<Suggestions>>,
@@ -73,6 +74,7 @@ impl Storage {
             rows: Vec::new(),
             rows_for: None,
             query: String::new(),
+            filter: Filter::default(),
             results: Vec::new(),
             results_for: None,
             suggestions: None,
@@ -286,22 +288,47 @@ impl Storage {
     }
 
     fn search_ui(&mut self, ui: &mut egui::Ui, scan: &Scan) {
-        ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Type part of a file name")
-                .desired_width(400.0),
-        );
-        if self.results_for.as_deref() != Some(self.query.as_str()) {
-            let q = self.query.trim();
-            self.results = if q.is_empty() {
-                Vec::new()
-            } else {
-                scan.search(q, 200)
-            };
-            self.results_for = Some(self.query.clone());
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Type part of a file name")
+                    .desired_width(320.0),
+            );
+            let f = &mut self.filter;
+            pick(
+                ui,
+                "size",
+                &mut f.min_size,
+                &[
+                    (0, "Any size"),
+                    (10 * 1024 * 1024, "Over 10 MB"),
+                    (100 * 1024 * 1024, "Over 100 MB"),
+                    (GB, "Over 1 GB"),
+                ],
+            );
+            pick(
+                ui,
+                "age",
+                &mut f.age,
+                &[
+                    (Age::Any, "Changed any time"),
+                    (Age::NewerThan(7), "In the last week"),
+                    (Age::NewerThan(30), "In the last month"),
+                    (Age::OlderThan(365), "Over a year ago"),
+                ],
+            );
+            let kinds: Vec<(Option<&'static str>, &str)> = std::iter::once((None, "Any type"))
+                .chain(tidy::KINDS.iter().map(|(k, _)| (Some(*k), *k)))
+                .collect();
+            pick(ui, "kind", &mut f.kind, &kinds);
+        });
+        let key = (self.query.trim().to_string(), self.filter);
+        if self.results_for.as_ref() != Some(&key) {
+            self.results = scan.search(&key.0, &key.1, SystemTime::now(), 200);
+            self.results_for = Some(key);
         }
         ui.weak(format!(
-            "{} files indexed. Showing up to 200 matches. Rescan to pick up new files.",
+            "{} files indexed. Showing up to 200 matches; with only filters set, the biggest first. Rescan to pick up new files.",
             thousands(scan.files.len())
         ));
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -552,6 +579,21 @@ impl Storage {
             self.tidy_plan = None;
         }
     }
+}
+
+/// A dropdown that picks one of `options` (value, label).
+fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+    let current = options
+        .iter()
+        .find(|(v, _)| v == value)
+        .map_or("", |(_, l)| *l);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for (v, label) in options {
+                ui.selectable_value(value, *v, *label);
+            }
+        });
 }
 
 fn list_dir(dir: &Path, scan: &Scan) -> Vec<Row> {
