@@ -6,6 +6,8 @@ mod alerts;
 mod app_icon;
 mod apps;
 mod home;
+mod installed;
+mod reg;
 mod scan;
 mod sensors;
 mod settings;
@@ -14,6 +16,7 @@ mod storage;
 mod theme;
 mod tidy;
 mod tray;
+mod updates;
 mod vram;
 
 use std::sync::atomic::Ordering;
