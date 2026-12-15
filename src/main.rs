@@ -22,10 +22,12 @@ mod tray;
 mod tweaks;
 mod updates;
 mod vram;
+mod window;
 
 use std::sync::atomic::Ordering;
 
 use eframe::egui;
+use eframe::egui::{Color32, Id, Sense, vec2};
 use egui_phosphor::regular as icon;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -50,6 +52,10 @@ struct App {
     actions: actions::Actions,
     settings: settings::SettingsPage,
     tray: Option<tray::Tray>,
+    hwnd: Option<windows::Win32::Foundation::HWND>,
+    /// The theme and mode the window backdrop was last set for, and whether Mica took.
+    backdrop: Option<(theme::Look, bool)>,
+    mica: bool,
     /// Started by Windows at sign-in: hide in the tray once eframe has shown the window.
     start_hidden: bool,
 }
@@ -71,19 +77,53 @@ impl eframe::App for App {
             tray::hide_app();
         }
         let p = theme::palette(ui.ctx());
-        let nav_frame = egui::Frame::new()
-            .fill(p.card)
-            .inner_margin(egui::Margin::symmetric(12, 16));
+        let dark = ui.visuals().dark_mode;
+        let look = self.settings.settings.look;
+        if let Some(hwnd) = self.hwnd
+            && self.backdrop != Some((look, dark))
+        {
+            self.mica = window::set_backdrop(hwnd, look == theme::Look::Windows, dark);
+            self.backdrop = Some((look, dark));
+        }
+        // Mica shows through wherever the app paints nothing. Like Windows' own apps, an
+        // inactive window goes solid instead.
+        let focused = ui.ctx().input(|i| i.viewport().focused) != Some(false);
+        let bg = if self.mica && focused {
+            Color32::TRANSPARENT
+        } else {
+            p.bg
+        };
+        egui::Panel::top("title")
+            .exact_size(window::TITLE_HEIGHT)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(bg)
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(egui::RichText::new(icon::GAUGE).size(16.0).color(p.accent));
+                    ui.label(egui::RichText::new("Rigview").size(12.0));
+                });
+            });
+        // Like Windows 11's own apps: names beside the icons on a wide window, icons only on a narrow one.
+        let wide = ui.ctx().content_rect().width() >= 1008.0;
+        let time = ui.style().animation_time;
+        let open = ui
+            .ctx()
+            .animate_bool_with_time(Id::unique("rail"), wide, time);
         egui::Panel::left("nav")
             .resizable(false)
-            .exact_size(200.0)
-            .frame(nav_frame)
+            .show_separator_line(false)
+            .exact_size(egui::lerp(56.0..=240.0, open))
+            .frame(
+                egui::Frame::new()
+                    .fill(bg)
+                    .inner_margin(egui::Margin::symmetric(4, 4)),
+            )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(icon::GAUGE).size(22.0).color(p.accent));
-                    ui.heading("Rigview");
-                });
-                ui.add_space(16.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
                 let pages = [
                     (Page::Home, icon::HOUSE, "Home"),
                     (Page::Storage, icon::HARD_DRIVES, "Storage"),
@@ -93,17 +133,33 @@ impl eframe::App for App {
                     (Page::Actions, icon::LIGHTNING, "Quick actions"),
                     (Page::Settings, icon::GEAR, "Settings"),
                 ];
+                let mut pill_y = None;
                 for (page, glyph, name) in pages {
-                    let button =
-                        egui::Button::selectable(self.page == page, format!("{glyph}   {name}"));
-                    if ui.add_sized([ui.available_width(), 36.0], button).clicked() {
+                    let selected = self.page == page;
+                    let r = nav_item(ui, selected, glyph, name, open > 0.5, p);
+                    if r.clicked() {
                         self.page = page;
                     }
+                    if selected {
+                        pill_y = Some(r.rect.center().y);
+                    }
+                }
+                // The accent pill slides to the page you pick.
+                if let Some(y) = pill_y {
+                    let y = ui
+                        .ctx()
+                        .animate_value_with_time(Id::unique("pill"), y, time);
+                    let x = ui.min_rect().left() + 1.5;
+                    let pill = egui::Rect::from_center_size(egui::pos2(x, y), vec2(3.0, 16.0));
+                    ui.painter().rect_filled(pill, 1.5, p.accent);
                 }
             });
-        let content_frame = egui::Frame::new()
-            .fill(p.bg)
-            .inner_margin(egui::Margin::same(24));
+        let content_frame = egui::Frame::new().fill(bg).inner_margin(egui::Margin {
+            left: 24,
+            right: 24,
+            top: 8,
+            bottom: 24,
+        });
         egui::CentralPanel::default()
             .frame(content_frame)
             .show(ui, |ui| match self.page {
@@ -115,6 +171,10 @@ impl eframe::App for App {
                 Page::Actions => self.actions.ui(ui),
                 Page::Settings => self.settings.ui(ui, self.tray.is_some()),
             });
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -133,11 +193,16 @@ fn main() -> eframe::Result {
             .with_title("Rigview")
             .with_inner_size([1100.0, 760.0])
             .with_min_inner_size([720.0, 480.0])
+            .with_transparent(true)
             .with_icon(egui::IconData {
                 rgba: app_icon::rgba(64),
                 width: 64,
                 height: 64,
             }),
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(see_through()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(
@@ -155,12 +220,16 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx, settings.look);
             cc.egui_ctx.set_theme(settings.theme);
             let settings = settings::SettingsPage::new(settings);
-            let tray = match cc.window_handle().map(|h| h.as_raw()) {
+            let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(w)) => {
-                    tray::Tray::new(windows::Win32::Foundation::HWND(w.hwnd.get() as _))
+                    Some(windows::Win32::Foundation::HWND(w.hwnd.get() as _))
                 }
                 _ => None,
             };
+            if let Some(h) = hwnd {
+                window::install(h);
+            }
+            let tray = hwnd.and_then(tray::Tray::new);
             let sensors = sensors::Sensors::start(cc.egui_ctx.clone());
             if let Some(t) = &tray {
                 alerts::watch(sensors.clone(), t.notifier(), settings.alerts_on.clone());
@@ -186,9 +255,74 @@ fn main() -> eframe::Result {
                 settings,
                 start_hidden: in_tray && tray.is_some(),
                 tray,
+                hwnd,
+                backdrop: None,
+                mica: false,
             }))
         }),
     )
+}
+
+/// Direct3D 12 drawing into a DirectComposition surface: the one way wgpu keeps the
+/// window's alpha on Windows, which Mica needs to show through.
+fn see_through() -> eframe::egui_wgpu::WgpuSetupCreateNew {
+    use eframe::wgpu;
+    let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    // shortcut: DX12 only (Windows 10+ always has it, WARP on GPU-less VMs); add a Vulkan fallback that paints opaque if a PC can't start.
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    setup
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .presentation_system = wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
+    setup
+}
+
+/// One page in the side rail: an icon, and its name when the rail is open.
+fn nav_item(
+    ui: &mut egui::Ui,
+    selected: bool,
+    glyph: &str,
+    name: &str,
+    open: bool,
+    p: &theme::Palette,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, name));
+    // Windows 11's subtle fills: a faint wash of the text color.
+    let wash = if selected {
+        0.07
+    } else if r.hovered() {
+        0.045
+    } else {
+        0.0
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, p.text.gamma_multiply(wash));
+    if r.has_focus() {
+        painter.rect_stroke(rect, 4.0, (2.0, p.text), egui::StrokeKind::Inside);
+    }
+    let left = rect.left_center();
+    let font = |size| egui::FontId::proportional(size);
+    painter.text(
+        left + vec2(16.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        glyph,
+        font(16.0),
+        p.text,
+    );
+    if open {
+        painter.text(
+            left + vec2(48.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            font(14.0),
+            p.text,
+        );
+        r
+    } else {
+        r.on_hover_text(name)
+    }
 }
 
 /// Opens a file, folder, app, website or `ms-settings:` page the way double-clicking would.

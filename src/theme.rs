@@ -288,7 +288,10 @@ fn fonts(look: Look) -> FontDefinitions {
 }
 
 fn style(ctx: &egui::Context, theme: Theme, p: &Palette) {
+    let animate = crate::window::animations();
     ctx.style_mut_of(theme, |style| {
+        // Windows' "Animation effects" off means no motion anywhere in Rigview.
+        style.animation_time = if animate { 0.2 } else { 0.0 };
         let strong = FontFamily::Name(SEMIBOLD.into());
         style.text_styles = [
             (TextStyle::Heading, FontId::new(22.0, strong.clone())),
