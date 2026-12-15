@@ -10,6 +10,7 @@ mod sensors;
 mod startup;
 mod storage;
 mod theme;
+mod tidy;
 mod vram;
 
 use eframe::egui;
@@ -76,6 +77,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.actions);
+        eframe::set_value(storage, "last_scanned", &self.storage.last_scanned);
     }
 }
 
@@ -104,7 +106,11 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 page: Page::Home,
                 home: home::Home::new(cc.egui_ctx.clone())?,
-                storage: storage::Storage::new(),
+                storage: storage::Storage::new(
+                    cc.storage
+                        .and_then(|s| eframe::get_value(s, "last_scanned"))
+                        .flatten(),
+                ),
                 apps: apps::AppsPage::new()?,
                 actions,
             }))

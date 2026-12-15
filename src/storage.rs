@@ -2,12 +2,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 
-use crate::scan::{self, Item, Scan, Suggestions, human};
+use crate::scan::{self, Item, Scan, Suggestions, human, thousands};
 use crate::theme::{self, card, palette};
+use crate::tidy;
 use egui_phosphor::regular as icon;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -15,6 +16,7 @@ enum Tab {
     Map,
     Search,
     Cleanup,
+    Tidy,
 }
 
 struct Row {
@@ -28,7 +30,10 @@ pub struct Storage {
     tab: Tab,
     status: String,
     scan: Option<Arc<Scan>>,
-    scanning: Option<(Receiver<Scan>, Arc<AtomicUsize>)>,
+    scanning: Option<(Receiver<Scan>, Arc<AtomicUsize>, Instant)>,
+    /// The folder of the last finished scan, saved between runs and rescanned when Storage opens.
+    pub last_scanned: Option<String>,
+    auto_scan: bool,
     // Disk map
     current: PathBuf,
     rows: Vec<Row>,
@@ -41,17 +46,29 @@ pub struct Storage {
     suggestions: Option<Suggestions>,
     suggesting: Option<Receiver<Suggestions>>,
     confirm: bool,
+    // Tidy Downloads
+    tidy_plan: Option<Vec<(PathBuf, PathBuf)>>,
+    tidy_done: Vec<(PathBuf, PathBuf)>,
+    tidy_confirm: bool,
+    tidy_status: String,
+}
+
+// shortcut: assumes Downloads is %USERPROFILE%\Downloads; read the Known Folder path if users have moved it.
+fn downloads_dir() -> PathBuf {
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads")
 }
 
 impl Storage {
-    pub fn new() -> Self {
+    pub fn new(last_scanned: Option<String>) -> Self {
         let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         Self {
-            root: format!("{drive}\\"),
+            root: last_scanned.clone().unwrap_or(format!("{drive}\\")),
             tab: Tab::Map,
             status: String::new(),
             scan: None,
             scanning: None,
+            auto_scan: last_scanned.is_some(),
+            last_scanned,
             current: PathBuf::new(),
             rows: Vec::new(),
             rows_for: None,
@@ -61,10 +78,17 @@ impl Storage {
             suggestions: None,
             suggesting: None,
             confirm: false,
+            tidy_plan: None,
+            tidy_done: Vec::new(),
+            tidy_confirm: false,
+            tidy_status: String::new(),
         }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.auto_scan) {
+            self.start_scan();
+        }
         self.poll(ui.ctx());
         theme::page_title(ui, "Storage");
         card(ui, |ui| {
@@ -81,9 +105,12 @@ impl Storage {
                 {
                     self.start_scan();
                 }
-                if let Some((_, progress)) = &self.scanning {
+                if let Some((_, progress, _)) = &self.scanning {
                     ui.spinner();
-                    ui.label(format!("{} files found…", progress.load(Ordering::Relaxed)));
+                    ui.label(format!(
+                        "{} files found…",
+                        thousands(progress.load(Ordering::Relaxed))
+                    ));
                 }
             });
             if !self.status.is_empty() {
@@ -96,6 +123,7 @@ impl Storage {
                 (Tab::Map, icon::SQUARES_FOUR, "Disk map"),
                 (Tab::Search, icon::MAGNIFYING_GLASS, "Search"),
                 (Tab::Cleanup, icon::BROOM, "Cleanup"),
+                (Tab::Tidy, icon::FOLDERS, "Tidy Downloads"),
             ] {
                 if ui
                     .add(egui::Button::selectable(
@@ -110,11 +138,18 @@ impl Storage {
         });
         ui.add_space(8.0);
 
+        if self.tab == Tab::Tidy {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.tidy_ui(ui);
+            });
+            return;
+        }
         let Some(scan) = self.scan.clone() else {
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.weak(
-                    "Pick a drive or folder and press Scan. A whole drive can take a few minutes.",
+                    "Pick a drive or folder and press Scan. The first scan of a whole drive can take a few minutes; later ones are much faster.",
                 );
             });
             return;
@@ -125,6 +160,7 @@ impl Storage {
                 Tab::Map => self.map_ui(ui, &scan),
                 Tab::Search => self.search_ui(ui, &scan),
                 Tab::Cleanup => self.cleanup_ui(ui, &scan),
+                Tab::Tidy => {} // drawn above; it doesn't need a scan
             }
         });
     }
@@ -146,18 +182,20 @@ impl Storage {
         std::thread::spawn(move || {
             let _ = tx.send(scan::scan(&root, &counter));
         });
-        self.scanning = Some((rx, progress));
+        self.scanning = Some((rx, progress, Instant::now()));
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if let Some((rx, _)) = &self.scanning {
+        if let Some((rx, _, started)) = &self.scanning {
             match rx.try_recv() {
                 Ok(scan) => {
                     self.status = format!(
-                        "Scanned {} files in {}.",
-                        scan.files.len(),
-                        scan.root.display()
+                        "Scanned {} files in {} ({:.1} s).",
+                        thousands(scan.files.len()),
+                        scan.root.display(),
+                        started.elapsed().as_secs_f32()
                     );
+                    self.last_scanned = Some(scan.root.display().to_string());
                     self.current = scan.root.clone();
                     self.scan = Some(Arc::new(scan));
                     self.scanning = None;
@@ -189,7 +227,7 @@ impl Storage {
             self.rows = list_dir(&self.current, scan);
             self.rows_for = Some(self.current.clone());
         }
-        let total = scan.dir_sizes.get(&self.current).copied().unwrap_or(0);
+        let total = scan.dir_size(&self.current);
         let mut go = None;
         ui.horizontal(|ui| {
             if ui
@@ -258,16 +296,13 @@ impl Storage {
             self.results = if q.is_empty() {
                 Vec::new()
             } else {
-                scan::search(&scan.files, q, 200)
-                    .into_iter()
-                    .map(|f| (f.path.clone(), f.size))
-                    .collect()
+                scan.search(q, 200)
             };
             self.results_for = Some(self.query.clone());
         }
         ui.weak(format!(
             "{} files indexed. Showing up to 200 matches. Rescan to pick up new files.",
-            scan.files.len()
+            thousands(scan.files.len())
         ));
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("results")
@@ -303,12 +338,10 @@ impl Storage {
             .clicked()
             {
                 let scan = scan.clone();
-                // shortcut: assumes Downloads is %USERPROFILE%\Downloads; read the Known Folder path if users have moved it.
-                let downloads = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
-                    .join("Downloads");
+                let downloads = downloads_dir();
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(scan::suggest(&scan.files, &downloads, SystemTime::now()));
+                    let _ = tx.send(scan.suggest(&downloads, SystemTime::now()));
                 });
                 self.suggesting = Some(rx);
             }
@@ -429,31 +462,103 @@ impl Storage {
     }
 }
 
-fn list_dir(dir: &Path, scan: &Scan) -> Vec<Row> {
-    let mut rows: Vec<Row> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let kind = e.file_type().ok()?;
-            if kind.is_symlink() {
-                return None;
+impl Storage {
+    fn tidy_ui(&mut self, ui: &mut egui::Ui) {
+        let downloads = downloads_dir();
+        let plan = self.tidy_plan.get_or_insert_with(|| {
+            tidy::plan(&downloads, &tidy::loose_files(&downloads), |p| p.exists())
+        });
+        ui.label(
+            "Sorts the loose files in your Downloads folder into Images, Videos, Music, Documents, \
+             Archives and Installers folders inside it. Files are only moved, never deleted, \
+             and you can undo it.",
+        );
+        ui.add_space(8.0);
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            if theme::primary(ui, !plan.is_empty(), format!("{}  Move {} files", icon::FOLDERS, plan.len()))
+                .clicked()
+            {
+                self.tidy_confirm = true;
             }
-            let path = e.path();
-            let size = if kind.is_dir() {
-                scan.dir_sizes.get(&path).copied().unwrap_or(0)
-            } else {
-                e.metadata().ok()?.len()
-            };
-            Some(Row {
-                path,
-                size,
-                is_dir: kind.is_dir(),
-            })
-        })
-        .collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.size));
-    rows
+            if ui.button(format!("{}  Refresh", icon::ARROW_CLOCKWISE)).clicked() {
+                refresh = true;
+            }
+            if !self.tidy_done.is_empty()
+                && ui.button(format!("{}  Undo", icon::ARROW_COUNTER_CLOCKWISE)).clicked()
+            {
+                let failed = tidy::undo(&self.tidy_done);
+                self.tidy_status = if failed == 0 {
+                    format!("Put {} files back.", self.tidy_done.len())
+                } else {
+                    format!("Put files back, but {failed} couldn't be moved (open in another app, or replaced).")
+                };
+                self.tidy_done.clear();
+                refresh = true;
+            }
+        });
+        if !self.tidy_status.is_empty() {
+            ui.label(&self.tidy_status);
+        }
+        ui.add_space(8.0);
+        if plan.is_empty() {
+            ui.weak("Nothing to sort: no loose files of a known type in Downloads.");
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("tidy")
+                .striped(true)
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (from, to) in plan.iter() {
+                        ui.label(from.file_name().unwrap_or_default().to_string_lossy());
+                        let folder = to.parent().and_then(|p| p.file_name()).unwrap_or_default();
+                        ui.weak(format!(
+                            "{}  {}",
+                            icon::ARROW_RIGHT,
+                            folder.to_string_lossy()
+                        ));
+                        ui.end_row();
+                    }
+                });
+        });
+
+        if self.tidy_confirm {
+            let count = plan.len();
+            egui::Window::new("Tidy Downloads?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("{count} files will move into folders inside Downloads. You can undo this."));
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.tidy_confirm = false;
+                        }
+                        if theme::primary(ui, true, format!("Move {count} files")).clicked() {
+                            self.tidy_confirm = false;
+                            let (done, failed) = tidy::apply(plan);
+                            self.tidy_status = if failed == 0 {
+                                format!("Moved {} files.", done.len())
+                            } else {
+                                format!("Moved {} files. {failed} were skipped (open in another app, or the name was taken).", done.len())
+                            };
+                            self.tidy_done = done;
+                            refresh = true;
+                        }
+                    });
+                });
+        }
+        if refresh {
+            self.tidy_plan = None;
+        }
+    }
+}
+
+fn list_dir(dir: &Path, scan: &Scan) -> Vec<Row> {
+    scan.children(dir)
+        .into_iter()
+        .map(|(path, size, is_dir)| Row { path, size, is_dir })
+        .collect()
 }
 
 fn section(ui: &mut egui::Ui, title: &str, items: &mut [Item]) {

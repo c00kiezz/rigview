@@ -1,83 +1,235 @@
 //! Disk scanning, file search and cleanup suggestions. No UI code here, so it can be tested.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::hash::Hasher;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// One file. Its folder's path is stored once in `Scan::dirs`, which keeps millions of files small.
 pub struct FileEntry {
-    pub path: PathBuf,
+    pub dir: u32,
+    pub name: Box<OsStr>,
     pub size: u64,
-    pub modified: Option<SystemTime>,
+    /// Seconds since 1970; 0 when unknown.
+    pub modified: u64,
+}
+
+pub struct Dir {
+    pub path: PathBuf,
+    pub parent: Option<u32>,
+    /// Everything inside, subfolders included.
+    pub size: u64,
 }
 
 pub struct Scan {
     pub root: PathBuf,
+    pub dirs: Vec<Dir>,
     pub files: Vec<FileEntry>,
-    /// Total size of every folder under `root`, including `root` itself.
-    pub dir_sizes: HashMap<PathBuf, u64>,
 }
 
-/// Walks `root` on all CPU cores. Folders we can't read (no permission) are skipped.
+/// The files directly inside one folder, as the walk finds them.
+type Batch = (PathBuf, Vec<FileEntry>);
+
+/// Walks `root` on all CPU cores. Folders we can't read (no permission) and links are skipped.
 pub fn scan(root: &Path, progress: &AtomicUsize) -> Scan {
+    let batches = Mutex::new(Vec::new());
+    rayon::scope(|s| walk(s, root.to_path_buf(), &batches, progress));
+    Scan::build(root, batches.into_inner().unwrap_or_default())
+}
+
+fn walk<'s>(
+    s: &rayon::Scope<'s>,
+    dir: PathBuf,
+    batches: &'s Mutex<Vec<Batch>>,
+    progress: &'s AtomicUsize,
+) {
     let mut files = Vec::new();
-    for entry in jwalk::WalkDir::new(root)
-        .skip_hidden(false)
-        .follow_links(false)
-        .into_iter()
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else {
             continue;
+        };
+        if kind.is_dir() {
+            s.spawn(move |s| walk(s, entry.path(), batches, progress));
+        } else if kind.is_file() {
+            // Free on Windows: the size and date come with the folder listing.
+            let Ok(meta) = entry.metadata() else { continue };
+            files.push(FileEntry {
+                dir: 0, // set in Scan::build
+                name: entry.file_name().into_boxed_os_str(),
+                size: meta.len(),
+                modified: meta.modified().map_or(0, secs),
+            });
         }
-        let Ok(meta) = entry.metadata() else { continue };
-        files.push(FileEntry {
-            path: entry.path(),
-            size: meta.len(),
-            modified: meta.modified().ok(),
-        });
-        progress.fetch_add(1, Ordering::Relaxed);
     }
-    let dir_sizes = dir_sizes(root, &files);
-    Scan {
-        root: root.to_path_buf(),
-        files,
-        dir_sizes,
+    progress.fetch_add(files.len(), Ordering::Relaxed);
+    if let Ok(mut b) = batches.lock() {
+        b.push((dir, files));
     }
 }
 
-pub fn dir_sizes(root: &Path, files: &[FileEntry]) -> HashMap<PathBuf, u64> {
-    let mut sizes: HashMap<PathBuf, u64> = HashMap::new();
-    for f in files {
-        for dir in f.path.ancestors().skip(1) {
-            match sizes.get_mut(dir) {
-                Some(s) => *s += f.size,
-                None => {
-                    sizes.insert(dir.to_path_buf(), f.size);
-                }
-            }
-            if dir == root {
-                break;
-            }
-        }
-    }
-    sizes
+fn secs(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Files whose name contains `query`, ignoring case.
-pub fn search<'a>(files: &'a [FileEntry], query: &str, limit: usize) -> Vec<&'a FileEntry> {
-    let q = query.to_lowercase();
-    files
-        .iter()
-        .filter(|f| {
-            f.path
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&q))
-        })
-        .take(limit)
-        .collect()
+impl Scan {
+    /// Numbers the folders, links each to its parent, and adds file sizes up into every folder above.
+    fn build(root: &Path, batches: Vec<Batch>) -> Scan {
+        let mut index: HashMap<PathBuf, u32> = HashMap::new();
+        let mut dirs: Vec<Dir> = Vec::new();
+        fn intern(
+            path: &Path,
+            root: &Path,
+            dirs: &mut Vec<Dir>,
+            index: &mut HashMap<PathBuf, u32>,
+        ) -> u32 {
+            if let Some(&i) = index.get(path) {
+                return i;
+            }
+            let parent = (path != root)
+                .then(|| path.parent())
+                .flatten()
+                .map(|p| intern(p, root, dirs, index));
+            dirs.push(Dir {
+                path: path.to_path_buf(),
+                parent,
+                size: 0,
+            });
+            let i = dirs.len() as u32 - 1;
+            index.insert(path.to_path_buf(), i);
+            i
+        }
+        let mut files = Vec::with_capacity(batches.iter().map(|b| b.1.len()).sum());
+        for (dir, batch) in batches {
+            let d = intern(&dir, root, &mut dirs, &mut index);
+            files.extend(batch.into_iter().map(|f| FileEntry { dir: d, ..f }));
+        }
+        for f in &files {
+            let mut at = Some(f.dir);
+            while let Some(i) = at {
+                dirs[i as usize].size += f.size;
+                at = dirs[i as usize].parent;
+            }
+        }
+        Scan {
+            root: root.to_path_buf(),
+            dirs,
+            files,
+        }
+    }
+
+    pub fn path(&self, f: &FileEntry) -> PathBuf {
+        self.dirs[f.dir as usize].path.join(&*f.name)
+    }
+
+    fn find_dir(&self, path: &Path) -> Option<u32> {
+        self.dirs
+            .iter()
+            .position(|d| d.path == path)
+            .map(|i| i as u32)
+    }
+
+    /// Total size of a folder in this scan (0 if it isn't part of it).
+    pub fn dir_size(&self, path: &Path) -> u64 {
+        self.find_dir(path)
+            .map_or(0, |i| self.dirs[i as usize].size)
+    }
+
+    /// Folders and files directly inside `path`, biggest first: (path, size, is folder).
+    pub fn children(&self, path: &Path) -> Vec<(PathBuf, u64, bool)> {
+        let Some(i) = self.find_dir(path) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(PathBuf, u64, bool)> = self
+            .dirs
+            .iter()
+            .filter(|d| d.parent == Some(i))
+            .map(|d| (d.path.clone(), d.size, true))
+            .chain(
+                self.files
+                    .iter()
+                    .filter(|f| f.dir == i)
+                    .map(|f| (self.path(f), f.size, false)),
+            )
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+        rows
+    }
+
+    /// Files whose name contains `query`, ignoring case: (path, size).
+    /// Exact names first, then the name without extension, then names that start with the query.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<(PathBuf, u64)> {
+        let q = query.to_lowercase();
+        let mut found: Vec<(u8, &FileEntry)> = self
+            .files
+            .iter()
+            .filter_map(|f| {
+                let name = f.name.to_string_lossy().to_lowercase();
+                let rank = if name == q {
+                    0
+                } else if Path::new(&name).file_stem() == Some(OsStr::new(&q)) {
+                    1
+                } else if name.starts_with(&q) {
+                    2
+                } else if name.contains(&q) {
+                    3
+                } else {
+                    return None;
+                };
+                Some((rank, f))
+            })
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        found
+            .into_iter()
+            .take(limit)
+            .map(|(_, f)| (self.path(f), f.size))
+            .collect()
+    }
+
+    pub fn suggest(&self, downloads: &Path, now: SystemTime) -> Suggestions {
+        let now = secs(now);
+        let age = |f: &FileEntry| Duration::from_secs(now.saturating_sub(f.modified));
+        let candidates: Vec<(PathBuf, &FileEntry)> = self
+            .files
+            .iter()
+            .map(|f| (self.path(f), f))
+            .filter(|(p, _)| !is_protected(p))
+            .collect();
+        let item = |p: &PathBuf, f: &FileEntry| Item {
+            path: p.clone(),
+            size: f.size,
+            selected: false,
+        };
+
+        let installers = candidates
+            .iter()
+            .filter(|(p, _)| p.parent() == Some(downloads))
+            .filter(|(p, _)| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("msi"))
+            })
+            .filter(|(_, f)| f.modified != 0 && age(f) > 30 * DAY)
+            .map(|(p, f)| item(p, f))
+            .collect();
+
+        let mut big_old: Vec<Item> = candidates
+            .iter()
+            .filter(|(_, f)| f.size >= 100 * MB && f.modified != 0 && age(f) > 365 * DAY)
+            .map(|(p, f)| item(p, f))
+            .collect();
+        big_old.sort_by_key(|i| std::cmp::Reverse(i.size));
+
+        let sized: Vec<(PathBuf, u64)> = candidates.into_iter().map(|(p, f)| (p, f.size)).collect();
+        Suggestions {
+            installers,
+            big_old,
+            duplicates: find_duplicates(&sized),
+        }
+    }
 }
 
 const PROTECTED_DIRS: [&str; 7] = [
@@ -116,72 +268,28 @@ pub struct Suggestions {
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MB: u64 = 1024 * 1024;
 
-pub fn suggest(files: &[FileEntry], downloads: &Path, now: SystemTime) -> Suggestions {
-    let age = |f: &FileEntry| {
-        f.modified
-            .and_then(|m| now.duration_since(m).ok())
-            .unwrap_or_default()
-    };
-    let item = |f: &FileEntry| Item {
-        path: f.path.clone(),
-        size: f.size,
-        selected: false,
-    };
-    let candidates: Vec<&FileEntry> = files.iter().filter(|f| !is_protected(&f.path)).collect();
-
-    let installers = candidates
-        .iter()
-        .filter(|f| f.path.parent() == Some(downloads))
-        .filter(|f| {
-            f.path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("msi"))
-        })
-        .filter(|f| age(f) > 30 * DAY)
-        .map(|f| item(f))
-        .collect();
-
-    let mut big_old: Vec<Item> = candidates
-        .iter()
-        .filter(|f| f.size >= 100 * MB && age(f) > 365 * DAY)
-        .map(|f| item(f))
-        .collect();
-    big_old.sort_by_key(|i| std::cmp::Reverse(i.size));
-
-    let duplicates = find_duplicates(&candidates);
-
-    Suggestions {
-        installers,
-        big_old,
-        duplicates,
-    }
-}
-
 /// Groups of two or more files with identical contents, most wasted space first.
-fn find_duplicates(files: &[&FileEntry]) -> Vec<Vec<Item>> {
-    let item = |f: &FileEntry| Item {
-        path: f.path.clone(),
-        size: f.size,
-        selected: false,
-    };
+fn find_duplicates(files: &[(PathBuf, u64)]) -> Vec<Vec<Item>> {
     // Only files that share a size can be duplicates, so most files are never read.
-    let mut by_size: HashMap<u64, Vec<&FileEntry>> = HashMap::new();
-    for f in files.iter().filter(|f| f.size >= MB) {
-        by_size.entry(f.size).or_default().push(f);
+    let mut by_size: HashMap<u64, Vec<&PathBuf>> = HashMap::new();
+    for (path, size) in files.iter().filter(|f| f.1 >= MB) {
+        by_size.entry(*size).or_default().push(path);
     }
     let mut duplicates = Vec::new();
-    for group in by_size.into_values().filter(|g| g.len() > 1) {
+    for (size, group) in by_size.into_iter().filter(|g| g.1.len() > 1) {
         let mut by_hash: HashMap<u64, Vec<Item>> = HashMap::new();
-        for f in group {
-            if let Some(h) = hash_file(&f.path) {
-                by_hash.entry(h).or_default().push(item(f));
+        for path in group {
+            if let Some(h) = hash_file(path) {
+                by_hash.entry(h).or_default().push(Item {
+                    path: path.clone(),
+                    size,
+                    selected: false,
+                });
             }
         }
         duplicates.extend(by_hash.into_values().filter(|g| g.len() > 1));
     }
-    // Most wasted space first.
     duplicates.sort_by_key(|g: &Vec<Item>| std::cmp::Reverse(g[0].size * (g.len() as u64 - 1)));
-
     duplicates
 }
 
@@ -197,6 +305,19 @@ fn hash_file(path: &Path) -> Option<u64> {
         }
         hasher.write(&buf[..n]);
     }
+}
+
+/// 3001156 -> "3,001,156"
+pub fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub fn human(bytes: u64) -> String {
@@ -218,38 +339,80 @@ pub fn human(bytes: u64) -> String {
 mod tests {
     use super::*;
 
-    fn entry(path: &str, size: u64, days_old: u64, now: SystemTime) -> FileEntry {
-        FileEntry {
-            path: PathBuf::from(path),
-            size,
-            modified: Some(now - DAY * days_old as u32),
+    /// A scan made from (path, size, days old) rows instead of a real disk.
+    fn scan_of(root: &str, files: &[(&str, u64, u64)], now: SystemTime) -> Scan {
+        let mut batches: HashMap<PathBuf, Vec<FileEntry>> = HashMap::new();
+        for &(path, size, days_old) in files {
+            let p = Path::new(path);
+            batches
+                .entry(p.parent().unwrap().to_path_buf())
+                .or_default()
+                .push(FileEntry {
+                    dir: 0,
+                    name: p.file_name().unwrap().into(),
+                    size,
+                    modified: secs(now - DAY * days_old as u32),
+                });
         }
+        Scan::build(Path::new(root), batches.into_iter().collect())
     }
 
     #[test]
     fn folder_sizes_add_up_to_root() {
-        let now = SystemTime::now();
-        let files = [
-            entry(r"C:\a\b\one.txt", 10, 0, now),
-            entry(r"C:\a\two.txt", 5, 0, now),
-            entry(r"C:\c.txt", 1, 0, now),
-        ];
-        let sizes = dir_sizes(Path::new(r"C:\"), &files);
-        assert_eq!(sizes[Path::new(r"C:\a\b")], 10);
-        assert_eq!(sizes[Path::new(r"C:\a")], 15);
-        assert_eq!(sizes[Path::new(r"C:\")], 16);
+        let s = scan_of(
+            r"C:\",
+            &[
+                (r"C:\a\b\one.txt", 10, 0),
+                (r"C:\a\two.txt", 5, 0),
+                (r"C:\c.txt", 1, 0),
+            ],
+            SystemTime::now(),
+        );
+        assert_eq!(s.dir_size(Path::new(r"C:\a\b")), 10);
+        assert_eq!(s.dir_size(Path::new(r"C:\a")), 15);
+        assert_eq!(s.dir_size(Path::new(r"C:\")), 16);
+        let top = s.children(Path::new(r"C:\"));
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0], (PathBuf::from(r"C:\a"), 15, true));
+        assert_eq!(top[1], (PathBuf::from(r"C:\c.txt"), 1, false));
     }
 
     #[test]
     fn search_ignores_case_and_folders() {
-        let now = SystemTime::now();
-        let files = [
-            entry(r"C:\Photos\Holiday.JPG", 1, 0, now),
-            entry(r"C:\holiday\notes.txt", 1, 0, now),
-        ];
-        let found = search(&files, "holiday", 10);
+        let s = scan_of(
+            r"C:\",
+            &[
+                (r"C:\Photos\Holiday.JPG", 1, 0),
+                (r"C:\holiday\notes.txt", 1, 0),
+            ],
+            SystemTime::now(),
+        );
+        let found = s.search("holiday", 10);
         assert_eq!(found.len(), 1);
-        assert!(found[0].path.ends_with("Holiday.JPG"));
+        assert!(found[0].0.ends_with("Holiday.JPG"));
+    }
+
+    #[test]
+    fn search_puts_exact_names_first_then_names_that_start_with_it() {
+        let s = scan_of(
+            r"C:\",
+            &[
+                (r"C:\a\denyhosts.vim", 1, 0),
+                (r"C:\b\hosts.js", 1, 0),
+                (r"C:\c\hostsaccess.vim", 1, 0),
+                (r"C:\Windows\etc\hosts", 1, 0),
+            ],
+            SystemTime::now(),
+        );
+        let names: Vec<String> = s
+            .search("HOSTS", 10)
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["hosts", "hosts.js", "hostsaccess.vim", "denyhosts.vim"]
+        );
     }
 
     #[test]
@@ -265,18 +428,21 @@ mod tests {
     #[test]
     fn suggests_old_installers_and_big_old_files_only() {
         let now = SystemTime::now();
-        let downloads = Path::new(r"C:\Users\me\Downloads");
-        let files = [
-            entry(r"C:\Users\me\Downloads\setup.exe", 50 * MB, 90, now),
-            entry(r"C:\Users\me\Downloads\new.exe", 50 * MB, 2, now),
-            entry(r"C:\Users\me\Videos\old.mp4", 800 * MB, 400, now),
-            entry(r"C:\Windows\old.cab", 800 * MB, 400, now),
-        ];
-        let s = suggest(&files, downloads, now);
-        assert_eq!(s.installers.len(), 1);
-        assert!(s.installers[0].path.ends_with("setup.exe"));
-        assert_eq!(s.big_old.len(), 1);
-        assert!(s.big_old[0].path.ends_with("old.mp4"));
+        let s = scan_of(
+            r"C:\",
+            &[
+                (r"C:\Users\me\Downloads\setup.exe", 50 * MB, 90),
+                (r"C:\Users\me\Downloads\new.exe", 50 * MB, 2),
+                (r"C:\Users\me\Videos\old.mp4", 800 * MB, 400),
+                (r"C:\Windows\old.cab", 800 * MB, 400),
+            ],
+            now,
+        );
+        let sug = s.suggest(Path::new(r"C:\Users\me\Downloads"), now);
+        assert_eq!(sug.installers.len(), 1);
+        assert!(sug.installers[0].path.ends_with("setup.exe"));
+        assert_eq!(sug.big_old.len(), 1);
+        assert!(sug.big_old[0].path.ends_with("old.mp4"));
     }
 
     #[test]
@@ -289,18 +455,45 @@ mod tests {
         for (name, data) in [("a.bin", &same), ("b.bin", &same), ("c.bin", &other)] {
             std::fs::write(dir.join(name), data).unwrap();
         }
-        let files: Vec<FileEntry> = ["a.bin", "b.bin", "c.bin"]
+        let files: Vec<(PathBuf, u64)> = ["a.bin", "b.bin", "c.bin"]
             .iter()
-            .map(|n| FileEntry {
-                path: dir.join(n),
-                size: MB,
-                modified: None,
-            })
+            .map(|n| (dir.join(n), MB))
             .collect();
-        let dups = find_duplicates(&files.iter().collect::<Vec<_>>());
+        let dups = find_duplicates(&files);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(dups.len(), 1);
         assert_eq!(dups[0].len(), 2);
+    }
+
+    /// Speed and memory on a real folder: `cargo test --release live_scan -- --ignored --nocapture`
+    /// (set RIGVIEW_SCAN to pick the folder).
+    #[test]
+    #[ignore]
+    fn live_scan() {
+        let root = PathBuf::from(std::env::var("RIGVIEW_SCAN").unwrap_or(r"C:\Windows".into()));
+        let mem = || {
+            let mut sys = sysinfo::System::new().unwrap();
+            let pid = sysinfo::get_current_pid().unwrap();
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+            sys.process(pid).unwrap().memory()
+        };
+        let before = mem();
+        let start = std::time::Instant::now();
+        let s = scan(&root, &AtomicUsize::new(0));
+        println!(
+            "{} files in {:.1?}, {} more memory",
+            s.files.len(),
+            start.elapsed(),
+            human(mem().saturating_sub(before))
+        );
+    }
+
+    #[test]
+    fn thousands_separators() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1,000");
+        assert_eq!(thousands(3001156), "3,001,156");
     }
 
     #[test]

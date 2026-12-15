@@ -1,6 +1,6 @@
 [package]
 name = "rigview"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A fast, open-source control panel for your PC: live system stats, disk usage, file search and cleanup."
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ readme = "README.md"
 [dependencies]
 eframe = { version = "0.38.0", features = ["persistence"] }
 egui-phosphor = "0.15"
-jwalk = "0.9.0"
+rayon = "1.12"
 serde = { version = "1.0.230", features = ["derive"] }
 sysinfo = "0.40.5"
 trash = "5.4.2"

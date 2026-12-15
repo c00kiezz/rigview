@@ -17,7 +17,7 @@ Rigview runs on Windows 10 and 11.
 | Page | What it does |
 |------|--------------|
 | **Home** | Live CPU, memory, GPU and network charts, the busiest apps, free space per drive, and GPU temperature (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running) |
-| **Storage** | See what's using your disk, search every file by name, and clean up duplicates, old installers and big forgotten files |
+| **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
 | **Apps** | What's running grouped by app, sorted by CPU or memory, with End task; and which apps start with Windows |
 | **Quick actions** | One click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
 
@@ -27,7 +27,7 @@ Rigview runs on Windows 10 and 11.
 
 - [x] **v0.1:** Home, Storage and Quick actions
 - [x] **v0.2:** Apps & processes: what's running, what's heavy, and which apps start with Windows
-- [ ] **v0.3:** Better Storage: faster rescans, remember the last scan, tidy up Downloads
+- [x] **v0.3:** Better Storage: much faster scans with half the memory, remembers your last drive, tidy up Downloads
 - [ ] **v0.4:** Settings: theme, start with Windows, tray icon, alerts
 - [ ] **v0.5:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
