@@ -3,9 +3,11 @@
 
 mod actions;
 mod app_icon;
+mod apps;
 mod home;
 mod scan;
 mod sensors;
+mod startup;
 mod storage;
 mod theme;
 mod vram;
@@ -17,6 +19,7 @@ use egui_phosphor::regular as icon;
 enum Page {
     Home,
     Storage,
+    Apps,
     Actions,
 }
 
@@ -24,6 +27,7 @@ struct App {
     page: Page,
     home: home::Home,
     storage: storage::Storage,
+    apps: apps::AppsPage,
     actions: actions::Actions,
 }
 
@@ -46,6 +50,7 @@ impl eframe::App for App {
                 let pages = [
                     (Page::Home, icon::HOUSE, "Home"),
                     (Page::Storage, icon::HARD_DRIVES, "Storage"),
+                    (Page::Apps, icon::APP_WINDOW, "Apps"),
                     (Page::Actions, icon::LIGHTNING, "Quick actions"),
                 ];
                 for (page, glyph, name) in pages {
@@ -64,6 +69,7 @@ impl eframe::App for App {
             .show(ui, |ui| match self.page {
                 Page::Home => self.home.ui(ui),
                 Page::Storage => self.storage.ui(ui),
+                Page::Apps => self.apps.ui(ui),
                 Page::Actions => self.actions.ui(ui),
             });
     }
@@ -99,6 +105,7 @@ fn main() -> eframe::Result {
                 page: Page::Home,
                 home: home::Home::new(cc.egui_ctx.clone())?,
                 storage: storage::Storage::new(),
+                apps: apps::AppsPage::new()?,
                 actions,
             }))
         }),

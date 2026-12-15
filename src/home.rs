@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use sysinfo::{Disks, Gpus, Networks, System};
+use sysinfo::{Disks, Gpus, Networks, ProcessesToUpdate, System};
 
 use crate::scan::human;
 use crate::sensors::{Part, Sensors};
@@ -17,6 +17,8 @@ pub struct Home {
     disks: Disks,
     nets: Networks,
     gpus: Gpus,
+    /// The apps using the most CPU right now.
+    busiest: Vec<crate::apps::App>,
     vram: Option<VramCounter>,
     /// Video memory in use per card name, refreshed with the other stats.
     vram_used: HashMap<String, u64>,
@@ -39,6 +41,7 @@ impl Home {
             disks: Disks::new_with_refreshed_list()?,
             nets: Networks::new_with_refreshed_list()?,
             gpus: Gpus::new_with_refreshed_list()?,
+            busiest: Vec::new(),
             vram: VramCounter::open(),
             vram_used: HashMap::new(),
             temps: Sensors::start(ctx),
@@ -63,6 +66,10 @@ impl Home {
         self.disks.refresh(true);
         self.nets.refresh(true);
         self.gpus.refresh(true);
+        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        self.busiest = crate::apps::from_system(&self.sys);
+        self.busiest.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+        self.busiest.truncate(5);
         if let Some(v) = &self.vram {
             self.vram_used = v.used_by_name();
         }
@@ -173,6 +180,23 @@ impl Home {
                     None,
                     |v| format!("{}/s", human(v as u64)),
                 );
+            });
+
+            ui.add_space(4.0);
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                caption(ui, icon::APP_WINDOW, "Busiest apps");
+                egui::Grid::new("busiest")
+                    .num_columns(3)
+                    .min_col_width(120.0)
+                    .show(ui, |ui| {
+                        for app in &self.busiest {
+                            ui.label(&app.name);
+                            ui.label(format!("{:.1}% CPU", app.cpu));
+                            ui.weak(human(app.memory));
+                            ui.end_row();
+                        }
+                    });
             });
 
             ui.add_space(4.0);
