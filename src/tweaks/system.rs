@@ -17,20 +17,25 @@ pub enum Applied {
     Asking,
 }
 
-/// Puts every value in its on or off state. Your own settings are written directly;
-/// admin-only ones go through one Windows permission prompt.
-pub fn apply(t: &Tweak, on: bool) -> Result<Applied, String> {
-    for v in t.values.iter().filter(|v| !v.needs_admin()) {
+/// Puts every value of the tweaks in its on or off state. Your own settings are written
+/// directly; admin-only ones go through one Windows permission prompt for all of them.
+pub fn apply(tweaks: &[&Tweak], on: bool) -> Result<Applied, String> {
+    for v in tweaks
+        .iter()
+        .flat_map(|t| t.values)
+        .filter(|v| !v.needs_admin())
+    {
         debug_assert_eq!(v.hive, Hive::User);
         let r = match if on { v.on } else { v.off } {
             Data::Dword(n) => crate::reg::set_dword(v.path, v.name, n),
             Data::Text(s) => crate::reg::set_value(v.path, v.name, Some(s)),
+            Data::Binary(bytes) => crate::reg::set_binary(v.path, v.name, bytes),
             Data::Missing => crate::reg::set_value(v.path, v.name, None),
             Data::NoKey(key) => crate::reg::delete_tree(key),
         };
         r.map_err(|e| format!("Couldn't change {}: {}", v.name, e.message()))?;
     }
-    let command = admin_command(t.values, on);
+    let command = admin_command(tweaks, on);
     if command.is_empty() {
         return Ok(Applied::Done);
     }
@@ -60,6 +65,17 @@ fn run_as_admin(program: &str, args: &str) -> Result<(), String> {
     } else {
         Err("Windows didn't get permission, so nothing that needs admin rights changed.".into())
     }
+}
+
+/// Turns System Restore on for the Windows drive if it's off, then saves a restore point.
+pub fn restore_point() -> Result<(), String> {
+    // Windows allows one restore point a day unless SystemRestorePointCreationFrequency is 0.
+    // shortcut: the hidden prompt can't report failure (System Restore blocked by policy),
+    // read Get-ComputerRestorePoint afterwards if users report missing points.
+    run_as_admin(
+        "powershell.exe",
+        r#"-NoProfile -Command "Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' SystemRestorePointCreationFrequency 0 -Type DWord; Enable-ComputerRestore -Drive ($env:SystemDrive + '\'); Checkpoint-Computer -Description 'Before Rigview tweaks' -RestorePointType MODIFY_SETTINGS""#,
+    )
 }
 
 /// Explorer reloads the taskbar and its settings; Windows starts it again by itself.
