@@ -41,7 +41,7 @@ Rigview runs on Windows 10 and 11.
   - [x] Four themes, each with its own colors and font, in light and dark
   - [x] Mica background, custom title bar and Windows 11 side rail
   - [x] Setting rows, live tiles and motion
-  - [ ] Every page redone, starting with Home
+  - [x] Every page redone, starting with Home
 - [ ] **v0.11:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
 
