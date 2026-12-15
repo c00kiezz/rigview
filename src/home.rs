@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -7,6 +7,7 @@ use sysinfo::{Disks, Gpus, Networks, System};
 use crate::scan::human;
 use crate::sensors::{Part, Sensors};
 use crate::theme::{self, caption, card, palette};
+use crate::vram::VramCounter;
 use egui_phosphor::regular as icon;
 
 const HISTORY: usize = 60;
@@ -16,6 +17,9 @@ pub struct Home {
     disks: Disks,
     nets: Networks,
     gpus: Gpus,
+    vram: Option<VramCounter>,
+    /// Video memory in use per card name, refreshed with the other stats.
+    vram_used: HashMap<String, u64>,
     temps: Sensors,
     cpu: VecDeque<f32>,
     /// Usage history per GPU, same order as `gpus`.
@@ -35,6 +39,8 @@ impl Home {
             disks: Disks::new_with_refreshed_list()?,
             nets: Networks::new_with_refreshed_list()?,
             gpus: Gpus::new_with_refreshed_list()?,
+            vram: VramCounter::open(),
+            vram_used: HashMap::new(),
             temps: Sensors::start(ctx),
             cpu: VecDeque::new(),
             gpu: Vec::new(),
@@ -57,6 +63,9 @@ impl Home {
         self.disks.refresh(true);
         self.nets.refresh(true);
         self.gpus.refresh(true);
+        if let Some(v) = &self.vram {
+            self.vram_used = v.used_by_name();
+        }
         self.gpu.resize_with(self.gpus.len(), VecDeque::new);
         for (history, g) in self.gpu.iter_mut().zip(&self.gpus) {
             push(history, g.usage().unwrap_or(0.0)); // first reading is always missing on Windows
@@ -126,10 +135,10 @@ impl Home {
 
                 for (g, history) in self.gpus.iter().zip(&self.gpu) {
                     let usage = history.back().copied().unwrap_or(0.0);
-                    // shortcut: sysinfo 0.40 reports 0 used VRAM on NVIDIA here, so only total is shown then; read the
-                    // "GPU Adapter Memory\Dedicated Usage" counter per adapter if we want the used amount.
-                    let sub = match (g.used_memory(), g.total_memory()) {
-                        (Some(used), Some(total)) if used > 0 => {
+                    // sysinfo's own "used" was wrong (0 MB) on NVIDIA, so it comes from Windows' counter.
+                    let used = self.vram_used.get(model(g)).copied();
+                    let sub = match (used, g.total_memory()) {
+                        (Some(used), Some(total)) => {
                             format!("{} · {} of {} VRAM", model(g), human(used), human(total))
                         }
                         (_, Some(total)) => format!("{} · {} VRAM", model(g), human(total)),

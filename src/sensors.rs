@@ -55,51 +55,71 @@ fn board_temps(components: Option<&sysinfo::Components>) -> Vec<Reading> {
         .collect()
 }
 
-mod windows {
+pub mod windows {
     use super::{Part, Reading, gpu_celsius, part_from_lhm_id};
     use std::ffi::c_void;
     use windows::Wdk::Graphics::Direct3D::*;
 
-    /// GPU temperature straight from the graphics driver, the same source Task Manager uses.
-    pub fn gpu_temps() -> Vec<Reading> {
-        let mut readings = Vec::new();
+    /// One graphics card as the driver reports it.
+    pub struct Adapter {
+        /// Matches the "luid_..." part of performance counter names.
+        pub luid: u64,
+        pub name: String,
+        /// Tenths of a degree, as the driver reports it; `None` if the driver has no sensor data.
+        pub deci_celsius: Option<u32>,
+    }
+
+    /// Every graphics card, straight from the graphics driver (the same source Task Manager uses).
+    pub fn adapters() -> Vec<Adapter> {
+        let mut found = Vec::new();
         unsafe {
             let mut list = D3DKMT_ENUMADAPTERS2::default();
             if D3DKMTEnumAdapters2(&mut list).is_err() {
-                return readings;
+                return found;
             }
-            let mut adapters = vec![D3DKMT_ADAPTERINFO::default(); list.NumAdapters as usize];
-            list.pAdapters = adapters.as_mut_ptr();
+            let mut infos = vec![D3DKMT_ADAPTERINFO::default(); list.NumAdapters as usize];
+            list.pAdapters = infos.as_mut_ptr();
             if D3DKMTEnumAdapters2(&mut list).is_err() {
-                return readings;
+                return found;
             }
-            for adapter in &adapters[..list.NumAdapters as usize] {
+            for info in &infos[..list.NumAdapters as usize] {
                 let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
                 let mut names = D3DKMT_ADAPTERREGISTRYINFO::default();
-                let temp = query(adapter.hAdapter, KMTQAITYPE_ADAPTERPERFDATA, &mut perf)
-                    .then(|| gpu_celsius(perf.Temperature))
-                    .flatten();
-                if let Some(celsius) = temp {
-                    let name =
-                        if query(adapter.hAdapter, KMTQAITYPE_ADAPTERREGISTRYINFO, &mut names) {
-                            String::from_utf16_lossy(&names.AdapterString)
-                                .trim_end_matches('\0')
-                                .to_string()
-                        } else {
-                            "GPU".to_string()
-                        };
-                    readings.push(Reading {
-                        name,
-                        part: Part::Gpu,
-                        celsius,
-                    });
-                }
+                let deci_celsius = query(info.hAdapter, KMTQAITYPE_ADAPTERPERFDATA, &mut perf)
+                    .then_some(perf.Temperature);
+                let name = if query(info.hAdapter, KMTQAITYPE_ADAPTERREGISTRYINFO, &mut names) {
+                    String::from_utf16_lossy(&names.AdapterString)
+                        .trim_end_matches('\0')
+                        .to_string()
+                } else {
+                    "GPU".to_string()
+                };
+                let luid = ((info.AdapterLuid.HighPart as u32 as u64) << 32)
+                    | info.AdapterLuid.LowPart as u64;
+                found.push(Adapter {
+                    luid,
+                    name,
+                    deci_celsius,
+                });
                 let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
-                    hAdapter: adapter.hAdapter,
+                    hAdapter: info.hAdapter,
                 });
             }
         }
-        readings
+        found
+    }
+
+    pub fn gpu_temps() -> Vec<Reading> {
+        adapters()
+            .into_iter()
+            .filter_map(|a| {
+                Some(Reading {
+                    celsius: gpu_celsius(a.deci_celsius?)?,
+                    name: a.name,
+                    part: Part::Gpu,
+                })
+            })
+            .collect()
     }
 
     unsafe fn query<T>(adapter: u32, kind: KMTQUERYADAPTERINFOTYPE, out: &mut T) -> bool {
@@ -255,6 +275,9 @@ mod tests {
             "Board: {:?}",
             board_temps(sysinfo::Components::new_with_refreshed_list().ok().as_ref())
         );
+        if let Some(v) = crate::vram::VramCounter::open() {
+            println!("VRAM used: {:?}", v.used_by_name());
+        }
         let gpus = sysinfo::Gpus::new_with_refreshed_list().unwrap();
         std::thread::sleep(Duration::from_secs(1));
         let mut gpus = gpus;

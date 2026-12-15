@@ -2,31 +2,41 @@
 
 A fast, open-source control panel for your PC: live system stats, disk usage, file search and cleanup, in one lightweight native app written in Rust.
 
-> **Status: v0.1 in progress.** Home, Storage and Quick actions work in a first version. There's no ready-made download yet, so for now you build it from source (see below).
+![Rigview's Home page: live CPU, memory, GPU and network charts, free space per drive and GPU temperature](docs/home.png)
 
-## What it will do
+## Download
+
+Get `rigview-…-windows-x64.exe` from the [latest release](https://github.com/c00kiezz/rigview/releases/latest) and run it. There's nothing to install.
+
+**"Windows protected your PC"?** Windows shows this for new apps that aren't code-signed yet. Click **More info**, then **Run anyway**. If you'd rather not, you can [build it yourself](#building-from-source) from this exact code.
+
+Rigview runs on Windows 10 and 11.
+
+## What it does
 
 | Page | What it does |
 |------|--------------|
-| **Home** | Live CPU, memory, disk, network and temperature stats, free space per drive, quick-launch buttons |
-| **Storage** | See what's using your disk, search every file instantly, and clean up duplicates, old installers, caches and big forgotten files |
-| **Apps & processes** | What's running, what's heavy, and which apps start with Windows |
-| **Quick actions** | Your own buttons for apps, folders, power plan, Wi-Fi, volume and more |
-| **AI helper** | Ask "why is my PC slow?" or "what's filling my drive?" (off by default, bring your own API key) |
+| **Home** | Live CPU, memory, GPU and network charts, free space per drive, and GPU temperature (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running) |
+| **Storage** | See what's using your disk, search every file by name, and clean up duplicates, old installers and big forgotten files |
+| **Quick actions** | One click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
+
+![Rigview's Storage page: the Windows folder broken down by size](docs/storage.png)
 
 ## Roadmap
 
-- [ ] **v0.1:** Home, Storage and Quick actions
-- [ ] **v0.2:** Apps & processes
-- [ ] **v0.3:** AI helper
-- [ ] Later: macOS and Linux support
+- [x] **v0.1:** Home, Storage and Quick actions
+- [ ] **v0.2:** Apps & processes: what's running, what's heavy, and which apps start with Windows
+- [ ] **v0.3:** Better Storage: faster rescans, remember the last scan, tidy up Downloads
+- [ ] **v0.4:** Settings: theme, start with Windows, tray icon, alerts
+- [ ] **v0.5:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
+- [ ] Later: macOS and Linux
 
 Windows comes first. The code keeps Windows-only parts separate so other platforms can be added.
 
 ## Promises
 
 - **No telemetry.** Rigview never phones home.
-- **Nothing is permanently deleted.** Cleanup always goes to the Recycle Bin, and you see a preview first.
+- **Cleanup never deletes for good.** Files you clean up go to the Recycle Bin, and you see the list first. Emptying the Recycle Bin always asks.
 - **No surprise system changes.** Anything that changes Windows asks you first, and nothing runs as admin unless you choose to.
 - **AI is opt-in.** It is off until you turn it on, and Rigview shows what it would send before sending it.
 
@@ -37,7 +47,7 @@ You need [Rust](https://rustup.rs).
 ```sh
 git clone https://github.com/c00kiezz/rigview
 cd rigview
-cargo run
+cargo run --release
 ```
 
 ## License

@@ -209,6 +209,8 @@ impl Storage {
             }
             ui.strong(format!("{}  ({})", self.current.display(), human(total)));
         });
+        // Leave room for the name and size columns; the bar takes the rest.
+        let bar_w = (ui.available_width() - 480.0).clamp(160.0, 640.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("map")
                 .striped(true)
@@ -228,7 +230,7 @@ impl Storage {
                         } else {
                             ui.label(format!("{}  {name}", icon::FILE));
                         }
-                        ui.allocate_ui(egui::vec2(200.0, 12.0), |ui| {
+                        ui.allocate_ui(egui::vec2(bar_w, 12.0), |ui| {
                             theme::bar(
                                 ui,
                                 row.size as f32 / total.max(1) as f32,
@@ -274,7 +276,6 @@ impl Storage {
                 .show(ui, |ui| {
                     for (path, size) in &self.results {
                         ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                        ui.weak(path.parent().unwrap_or(path).display().to_string());
                         ui.label(human(*size));
                         if ui
                             .small_button(format!("{}  Show", icon::FOLDER_OPEN))
@@ -282,6 +283,10 @@ impl Storage {
                         {
                             crate::show_in_folder(path);
                         }
+                        // Folder last and cut short, so long paths can't push the button out of view.
+                        let folder = path.parent().unwrap_or(path).display().to_string();
+                        ui.add(egui::Label::new(egui::RichText::new(&folder).weak()).truncate())
+                            .on_hover_text(folder);
                         ui.end_row();
                     }
                 });

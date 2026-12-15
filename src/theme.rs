@@ -205,7 +205,9 @@ pub fn bar(ui: &mut egui::Ui, fraction: f32, color: Color32) {
     let p = palette(ui.ctx());
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 4.0, p.raised);
+    // Faded text color, so the track shows on both cards and striped rows (which use raised).
+    ui.painter()
+        .rect_filled(rect, 4.0, p.muted.gamma_multiply(0.25));
     let mut filled = rect;
     filled.set_width(rect.width() * fraction.clamp(0.0, 1.0));
     ui.painter().rect_filled(filled, 4.0, color);

@@ -1,0 +1,28 @@
+name: Release
+
+# Push a tag like v0.1.0 to build rigview.exe and publish it as a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $exe = "rigview-$env:TAG-windows-x64.exe"
+          Copy-Item target/release/rigview.exe $exe
+          gh release create $env:TAG $exe --title "Rigview $env:TAG" --generate-notes
