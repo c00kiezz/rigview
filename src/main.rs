@@ -18,6 +18,7 @@ mod storage;
 mod theme;
 mod tidy;
 mod tray;
+mod tweaks;
 mod updates;
 mod vram;
 
@@ -33,6 +34,7 @@ enum Page {
     Storage,
     Apps,
     Health,
+    Tweaks,
     Actions,
     Settings,
 }
@@ -43,6 +45,7 @@ struct App {
     storage: storage::Storage,
     apps: apps::AppsPage,
     health: health::HealthPage,
+    tweaks: tweaks::TweaksPage,
     actions: actions::Actions,
     settings: settings::SettingsPage,
     tray: Option<tray::Tray>,
@@ -85,6 +88,7 @@ impl eframe::App for App {
                     (Page::Storage, icon::HARD_DRIVES, "Storage"),
                     (Page::Apps, icon::APP_WINDOW, "Apps"),
                     (Page::Health, icon::HEARTBEAT, "Health"),
+                    (Page::Tweaks, icon::SLIDERS_HORIZONTAL, "Tweaks"),
                     (Page::Actions, icon::LIGHTNING, "Quick actions"),
                     (Page::Settings, icon::GEAR, "Settings"),
                 ];
@@ -106,6 +110,7 @@ impl eframe::App for App {
                 Page::Storage => self.storage.ui(ui),
                 Page::Apps => self.apps.ui(ui),
                 Page::Health => self.health.ui(ui),
+                Page::Tweaks => self.tweaks.ui(ui),
                 Page::Actions => self.actions.ui(ui),
                 Page::Settings => self.settings.ui(ui, self.tray.is_some()),
             });
@@ -175,6 +180,7 @@ fn main() -> eframe::Result {
                 ),
                 apps: apps::AppsPage::new()?,
                 health: health::HealthPage::new(history),
+                tweaks: tweaks::TweaksPage::new(),
                 actions,
                 settings,
                 start_hidden: in_tray && tray.is_some(),
