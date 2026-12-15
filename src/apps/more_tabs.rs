@@ -9,8 +9,9 @@ use egui_phosphor::regular as icon;
 use super::AppsPage;
 use crate::installed;
 use crate::scan::human;
-use crate::theme::{self, card};
+use crate::theme;
 use crate::updates;
+use crate::widgets::{self, LINE, line, list, plain};
 
 #[derive(PartialEq, Clone, Copy)]
 pub(super) enum InstalledSort {
@@ -28,89 +29,84 @@ impl AppsPage {
             InstalledSort::Date => apps.sort_by(|a, b| b.installed.cmp(&a.installed)),
         }
         let mut refresh = false;
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let known: u64 = apps.iter().filter_map(|a| a.size).sum();
-            ui.label(format!(
-                "{} apps installed, using at least {}. Not every app reports its size.",
-                apps.len(),
+        let known: u64 = apps.iter().filter_map(|a| a.size).sum();
+        let hint = if self.status.is_empty() {
+            format!(
+                "Using at least {}. Not every app reports its size",
                 human(known)
-            ));
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.installed_filter)
-                        .hint_text("Filter by name or publisher")
-                        .desired_width(260.0),
-                );
+            )
+        } else {
+            self.status.clone()
+        };
+        widgets::row(
+            ui,
+            icon::PACKAGE,
+            &format!("{} apps installed", apps.len()),
+            &hint,
+            |ui| {
                 if ui
-                    .button(format!("{}  Refresh", icon::ARROW_CLOCKWISE))
+                    .button(icon::ARROW_CLOCKWISE)
+                    .on_hover_text("Look again")
                     .clicked()
                 {
                     refresh = true;
                 }
-            });
-            if !self.status.is_empty() {
-                ui.label(&self.status);
-            }
-            ui.add_space(4.0);
-            let filter = self.installed_filter.trim().to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("installed")
-                    .striped(true)
-                    .spacing([24.0, 8.0])
-                    .num_columns(5)
-                    .show(ui, |ui| {
-                        for (sort, label) in [
-                            (InstalledSort::Name, "Name"),
-                            (InstalledSort::Size, "Size"),
-                            (InstalledSort::Date, "Installed"),
-                        ] {
-                            let text = if self.installed_sort == sort {
-                                format!("{label}  {}", icon::CARET_DOWN)
-                            } else {
-                                label.to_string()
-                            };
-                            if ui
-                                .add(egui::Button::selectable(self.installed_sort == sort, text))
-                                .clicked()
-                            {
-                                self.installed_sort = sort;
-                            }
-                        }
-                        ui.label("");
-                        ui.label("");
-                        ui.end_row();
-                        for app in apps.iter().filter(|a| {
-                            a.name.to_lowercase().contains(&filter)
-                                || a.publisher.to_lowercase().contains(&filter)
-                        }) {
-                            ui.vertical(|ui| {
-                                ui.set_width(360.0);
-                                let detail = format!("{} {}", app.publisher, app.version);
-                                ui.add(egui::Label::new(&app.name).truncate())
-                                    .on_hover_text(&app.name);
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(detail.trim()).weak())
-                                        .truncate(),
-                                );
-                            });
-                            match app.size {
-                                Some(size) => ui.label(human(size)),
-                                None => ui
-                                    .weak("–")
-                                    .on_hover_text("This app doesn't report its size."),
-                            };
-                            ui.weak(app.installed.as_deref().unwrap_or("–"));
-                            ui.weak(if app.everyone { "All users" } else { "You" });
-                            if ui
-                                .small_button(format!("{}  Uninstall", icon::TRASH))
-                                .clicked()
-                            {
-                                self.uninstall_confirm = Some(app.clone());
-                            }
-                            ui.end_row();
-                        }
+                for (sort, label) in [
+                    (InstalledSort::Date, "Date"),
+                    (InstalledSort::Size, "Size"),
+                    (InstalledSort::Name, "Name"),
+                ] {
+                    if ui
+                        .add(egui::Button::selectable(self.installed_sort == sort, label))
+                        .clicked()
+                    {
+                        self.installed_sort = sort;
+                    }
+                }
+                ui.weak("Sort by");
+                ui.add_space(8.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.installed_filter)
+                        .hint_text("Filter by name or publisher")
+                        .desired_width(200.0),
+                );
+            },
+        );
+        ui.add_space(4.0);
+        let filter = self.installed_filter.trim().to_lowercase();
+        let shown: Vec<&installed::Installed> = apps
+            .iter()
+            .filter(|a| {
+                a.name.to_lowercase().contains(&filter)
+                    || a.publisher.to_lowercase().contains(&filter)
+            })
+            .collect();
+        list(ui, shown.len(), |ui, i| {
+            let app = shown[i];
+            line(ui, egui::Sense::hover(), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Uninstall").clicked() {
+                        self.uninstall_confirm = Some(app.clone());
+                    }
+                    let weak = |t: &str| plain(egui::RichText::new(t).weak());
+                    ui.add_sized(
+                        [72.0, LINE],
+                        weak(if app.everyone { "All users" } else { "You" }),
+                    );
+                    ui.add_sized([88.0, LINE], weak(app.installed.as_deref().unwrap_or("–")));
+                    match app.size {
+                        Some(size) => ui.add_sized([72.0, LINE], plain(human(size))),
+                        None => ui
+                            .add_sized([72.0, LINE], weak("–"))
+                            .on_hover_text("This app doesn't report its size."),
+                    };
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(plain(&app.name)).on_hover_text(&app.name);
+                        ui.add_space(8.0);
+                        let detail = format!("{} {}", app.publisher, app.version);
+                        ui.add(weak(detail.trim()).truncate());
                     });
+                });
             });
         });
         if refresh {
@@ -174,97 +170,92 @@ impl AppsPage {
             }
         }
 
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.weak(
-                "Updates come from winget, Windows' own app installer. Each update runs in a \
-                 console window so you can follow it and answer anything the installer asks.",
-            );
-            ui.add_space(4.0);
-            if self.checking.is_some() {
-                ui.horizontal(|ui| {
+        let about = "From winget, Windows' own app installer. Each update runs in a console window";
+        if self.checking.is_some() {
+            widgets::row(
+                ui,
+                icon::DOWNLOAD_SIMPLE,
+                "Checking for updates…",
+                about,
+                |ui| {
                     ui.spinner();
-                    ui.label("Checking for updates…");
-                });
+                },
+            );
+            return;
+        }
+        let busy = self.updating.is_some();
+        let found = match &self.updates {
+            Some(Ok(found)) => found,
+            Some(Err(e)) => {
+                widgets::row(ui, icon::WARNING, "Couldn't check for updates", e, |_| {});
                 return;
             }
-            let busy = self.updating.is_some();
-            let found = match &self.updates {
-                Some(Ok(found)) => found,
-                Some(Err(e)) => {
-                    ui.label(e);
-                    return;
-                }
-                None => return,
-            };
-            ui.label(match found.len() {
-                0 => "Every app winget knows about is up to date.".to_string(),
-                1 => "1 app has an update.".to_string(),
-                n => format!("{n} apps have updates."),
-            });
-            let mut start: Option<Option<String>> = None;
-            let mut check_again = false;
-            ui.horizontal(|ui| {
-                if theme::primary(
-                    ui,
-                    !busy && !found.is_empty(),
-                    format!("{}  Update all", icon::DOWNLOAD_SIMPLE),
-                )
-                .clicked()
-                {
-                    start = Some(None);
-                }
-                if ui
-                    .add_enabled(
-                        !busy,
-                        egui::Button::new(format!("{}  Check again", icon::ARROW_CLOCKWISE)),
-                    )
-                    .clicked()
-                {
-                    check_again = true;
-                }
-                if busy {
-                    ui.spinner();
-                    ui.label("Updating in the console window…");
-                }
-            });
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("updates")
-                    .striped(true)
-                    .spacing([24.0, 8.0])
-                    .num_columns(3)
-                    .show(ui, |ui| {
-                        for u in found {
-                            ui.label(&u.name);
-                            ui.label(format!(
-                                "{}  {}  {}",
-                                u.version,
-                                icon::ARROW_RIGHT,
-                                u.available
-                            ));
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("Update").small())
-                                .clicked()
-                            {
-                                start = Some(Some(u.id.clone()));
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
-            if check_again {
-                self.updates = None;
+            None => return,
+        };
+        let title = match found.len() {
+            0 => "Every app winget knows about is up to date".to_string(),
+            1 => "1 app has an update".to_string(),
+            n => format!("{n} apps have updates"),
+        };
+        let hint = if busy {
+            "Updating in the console window…".to_string()
+        } else if !self.status.is_empty() {
+            self.status.clone()
+        } else {
+            about.to_string()
+        };
+        let mut start: Option<Option<String>> = None;
+        let mut check_again = false;
+        widgets::row(ui, icon::DOWNLOAD_SIMPLE, &title, &hint, |ui| {
+            if theme::primary(ui, !busy && !found.is_empty(), "Update all").clicked() {
+                start = Some(None);
             }
-            if let Some(id) = start {
-                match updates::start(id.as_deref()) {
-                    Ok(child) => self.updating = Some(child),
-                    Err(e) => self.status = format!("Couldn't start winget: {e}"),
-                }
+            if ui
+                .add_enabled(!busy, egui::Button::new(icon::ARROW_CLOCKWISE))
+                .on_hover_text("Check again")
+                .clicked()
+            {
+                check_again = true;
+            }
+            if busy {
+                ui.spinner();
             }
         });
-        if !self.status.is_empty() && self.updating.is_none() {
-            ui.label(&self.status);
+        ui.add_space(4.0);
+        list(ui, found.len(), |ui, i| {
+            let u = &found[i];
+            line(ui, egui::Sense::hover(), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Update").small())
+                        .clicked()
+                    {
+                        start = Some(Some(u.id.clone()));
+                    }
+                    ui.add_space(8.0);
+                    ui.add(plain(
+                        egui::RichText::new(format!(
+                            "{}  {}  {}",
+                            u.version,
+                            icon::ARROW_RIGHT,
+                            u.available
+                        ))
+                        .weak(),
+                    ));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(plain(&u.name).truncate());
+                    });
+                });
+            });
+        });
+        if check_again {
+            self.updates = None;
+        }
+        if let Some(id) = start {
+            match updates::start(id.as_deref()) {
+                Ok(child) => self.updating = Some(child),
+                Err(e) => self.status = format!("Couldn't start winget: {e}"),
+            }
         }
     }
 }

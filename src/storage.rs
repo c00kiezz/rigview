@@ -7,9 +7,9 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui;
 
 use crate::scan::{self, Age, Filter, GB, Item, Scan, Suggestions, human, thousands};
-use crate::theme::{self, card, palette};
+use crate::theme::{self, palette};
 use crate::tidy;
-use crate::widgets;
+use crate::widgets::{self, LINE, line, list, plain};
 use egui_phosphor::regular as icon;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -629,47 +629,4 @@ fn item_row(ui: &mut egui::Ui, item: &mut Item) {
             });
         });
     });
-}
-
-/// Height of one line in a list.
-const LINE: f32 = 32.0;
-
-/// A label that lets clicks through to the line under it.
-fn plain(text: impl Into<egui::WidgetText>) -> egui::Label {
-    egui::Label::new(text).selectable(false)
-}
-
-/// A card with a scrolling list of `n` lines, drawing only the ones in view.
-fn list(ui: &mut egui::Ui, n: usize, mut add: impl FnMut(&mut egui::Ui, usize)) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show_rows(ui, LINE, n, |ui, range| {
-                for i in range {
-                    add(ui, i);
-                }
-            });
-    });
-}
-
-/// One line of a list: the full width, washed on hover. `sense` click makes it open something.
-fn line(ui: &mut egui::Ui, sense: egui::Sense, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), LINE), sense);
-    if ui.rect_contains_pointer(rect) {
-        ui.painter()
-            .rect_filled(rect, 4.0, palette(ui.ctx()).raised);
-    }
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    add(&mut child);
-    if sense.senses_click() {
-        r.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        r
-    }
 }

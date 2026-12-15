@@ -12,7 +12,8 @@ use egui_phosphor::regular as icon;
 use sysinfo::{ProcessesToUpdate, System};
 
 use crate::scan::human;
-use crate::theme::{self, card};
+use crate::theme;
+use crate::widgets::{self, LINE, line, list, plain};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -113,77 +114,77 @@ impl AppsPage {
             Tab::Installed => return self.installed_ui(ui),
             Tab::Updates => return self.updates_ui(ui),
         }
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Filter by name")
-                        .desired_width(220.0),
-                );
-            });
-            if !self.status.is_empty() {
-                ui.label(&self.status);
+        let filter = self.filter.trim().to_lowercase();
+        let shown: Vec<usize> = (0..self.apps.len())
+            .filter(|&i| self.apps[i].name.contains(&filter))
+            .collect();
+        let hint = if self.status.is_empty() {
+            "Grouped by program and updated every 2 seconds".to_string()
+        } else {
+            self.status.clone()
+        };
+        let title = format!("{} apps running", self.apps.len());
+        widgets::row(ui, icon::LIST_BULLETS, &title, &hint, |ui| {
+            for (sort, label) in [
+                (Sort::Memory, "Memory"),
+                (Sort::Cpu, "CPU"),
+                (Sort::Name, "Name"),
+            ] {
+                if ui
+                    .add(egui::Button::selectable(self.sort == sort, label))
+                    .clicked()
+                {
+                    self.sort = sort;
+                }
             }
-            ui.add_space(4.0);
-            let filter = self.filter.trim().to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("apps")
-                    .striped(true)
-                    .num_columns(4)
-                    .min_col_width(90.0)
-                    .show(ui, |ui| {
-                        for (sort, label) in [
-                            (Sort::Name, "Name"),
-                            (Sort::Cpu, "CPU"),
-                            (Sort::Memory, "Memory"),
-                        ] {
-                            let text = if self.sort == sort {
-                                format!("{label}  {}", icon::CARET_DOWN)
-                            } else {
-                                label.to_string()
-                            };
-                            if ui
-                                .add(egui::Button::selectable(self.sort == sort, text))
-                                .clicked()
-                            {
-                                self.sort = sort;
-                            }
-                        }
-                        ui.label("");
-                        ui.end_row();
-
-                        for app in self.apps.iter().filter(|a| a.name.contains(&filter)) {
-                            ui.horizontal(|ui| {
-                                ui.label(&app.name);
-                                if app.pids.len() > 1 {
-                                    ui.weak(format!("({})", app.pids.len()))
-                                        .on_hover_text(format!("{} processes", app.pids.len()));
-                                }
-                            });
-                            ui.label(format!("{:.1}%", app.cpu));
-                            if app.memory == 0 {
-                                // Windows hides other accounts' processes from apps without admin rights.
-                                ui.weak("–").on_hover_text("Needs admin rights to read.");
-                            } else {
-                                ui.label(human(app.memory));
-                            }
+            ui.weak("Sort by");
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("Filter by name")
+                    .desired_width(180.0),
+            );
+        });
+        ui.add_space(4.0);
+        list(ui, shown.len(), |ui, i| {
+            let app = &self.apps[shown[i]];
+            line(ui, egui::Sense::hover(), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // A fixed-width slot, so the columns line up whatever is in it.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(96.0, LINE),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(96.0);
                             if can_end(&app.name) {
-                                if ui
-                                    .small_button(format!("{}  End task", icon::X_CIRCLE))
-                                    .clicked()
-                                {
+                                if ui.small_button("End task").clicked() {
                                     self.confirm = Some(app.clone());
                                 }
                             } else if app.name == "rigview" {
-                                ui.weak("This app");
+                                ui.add(plain(egui::RichText::new("This app").weak()));
                             } else {
-                                ui.weak("Windows")
+                                ui.add(plain(egui::RichText::new("Windows").weak()))
                                     .on_hover_text("Part of Windows, so it can't be ended here.");
                             }
-                            ui.end_row();
+                        },
+                    );
+                    if app.memory == 0 {
+                        // Windows hides other accounts' processes from apps without admin rights.
+                        ui.add_sized([80.0, LINE], plain(egui::RichText::new("–").weak()))
+                            .on_hover_text("Needs admin rights to read.");
+                    } else {
+                        ui.add_sized([80.0, LINE], plain(human(app.memory)));
+                    }
+                    ui.add_sized([64.0, LINE], plain(format!("{:.1}%", app.cpu)));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(plain(&app.name).truncate());
+                        if app.pids.len() > 1 {
+                            ui.add(plain(
+                                egui::RichText::new(format!("{} processes", app.pids.len())).weak(),
+                            ));
                         }
                     });
+                });
             });
         });
 
@@ -222,73 +223,59 @@ impl AppsPage {
     fn startup_ui(&mut self, ui: &mut egui::Ui) {
         let entries = self.startup.get_or_insert_with(crate::startup::list);
         let mut refresh = false;
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let on = entries.iter().filter(|e| e.enabled).count();
-            ui.label(format!(
-                "{on} of {} apps start when you sign in. Fewer means Windows is ready sooner.",
-                entries.len()
-            ));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                // Apps set up for every user need admin rights, so those are left to Windows.
+        let on = entries.iter().filter(|e| e.enabled).count();
+        let hint = if self.status.is_empty() {
+            "Fewer means Windows is ready sooner".to_string()
+        } else {
+            self.status.clone()
+        };
+        widgets::row(
+            ui,
+            icon::POWER,
+            &format!("{on} of {} apps start when you sign in", entries.len()),
+            &hint,
+            |ui| {
                 if ui
-                    .button(format!("{}  Open in Windows Settings", icon::GEAR))
-                    .clicked()
-                {
-                    let _ = crate::open("ms-settings:startupapps");
-                }
-                if ui
-                    .button(format!("{}  Refresh", icon::ARROW_CLOCKWISE))
+                    .button(icon::ARROW_CLOCKWISE)
+                    .on_hover_text("Look again")
                     .clicked()
                 {
                     refresh = true;
                 }
-            });
-            if !self.status.is_empty() {
-                ui.label(&self.status);
-            }
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("startup")
-                    .striped(true)
-                    .spacing([24.0, 8.0])
-                    .num_columns(4)
-                    .show(ui, |ui| {
-                        for e in entries.iter() {
-                            ui.label(&e.name);
-                            if e.switch.is_some() {
-                                let mut on = e.enabled;
-                                let label = if on { "On" } else { "Off" };
-                                if ui.checkbox(&mut on, label).changed() {
-                                    if let Err(err) = crate::startup::set_enabled(e, on) {
-                                        self.status = format!("Couldn't switch {}: {err}", e.name);
-                                    }
-                                    refresh = true;
-                                }
-                            } else if e.enabled {
-                                ui.label(format!("{}  On", icon::CHECK_CIRCLE))
-                                    .on_hover_text(
-                                        "Set up for every user: switch it in Windows Settings.",
-                                    );
-                            } else {
-                                ui.weak(format!("{}  Off", icon::MINUS_CIRCLE))
-                                    .on_hover_text(
-                                        "Set up for every user: switch it in Windows Settings.",
-                                    );
+                // Apps set up for every user need admin rights, so those are left to Windows.
+                if ui.button("Open in Windows Settings").clicked() {
+                    let _ = crate::open("ms-settings:startupapps");
+                }
+            },
+        );
+        ui.add_space(4.0);
+        list(ui, entries.len(), |ui, i| {
+            let e = &entries[i];
+            line(ui, egui::Sense::hover(), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if e.switch.is_some() {
+                        let mut on = e.enabled;
+                        if ui.add(widgets::toggle(&mut on, &e.name)).changed() {
+                            if let Err(err) = crate::startup::set_enabled(e, on) {
+                                self.status = format!("Couldn't switch {}: {err}", e.name);
                             }
-                            if e.everyone {
-                                ui.weak("All users");
-                            } else {
-                                ui.weak("You");
-                            }
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&e.command).weak()).truncate(),
-                            )
-                            .on_hover_text(&e.command);
-                            ui.end_row();
+                            refresh = true;
                         }
+                    } else {
+                        let text = if e.enabled { "On" } else { "Off" };
+                        ui.add(plain(egui::RichText::new(text).weak()))
+                            .on_hover_text("Set up for every user: switch it in Windows Settings.");
+                    }
+                    ui.add_space(12.0);
+                    let who = if e.everyone { "All users" } else { "You" };
+                    ui.add_sized([72.0, LINE], plain(egui::RichText::new(who).weak()));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(plain(&e.name));
+                        ui.add_space(8.0);
+                        ui.add(plain(egui::RichText::new(&e.command).weak()).truncate())
+                            .on_hover_text(&e.command);
                     });
+                });
             });
         });
         if refresh {

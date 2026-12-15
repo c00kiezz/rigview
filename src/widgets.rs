@@ -225,6 +225,53 @@ pub fn expander(
     });
 }
 
+/// Height of one line in a list.
+pub const LINE: f32 = 32.0;
+
+/// A label that lets clicks through to the line under it.
+pub fn plain(text: impl Into<egui::WidgetText>) -> egui::Label {
+    egui::Label::new(text).selectable(false)
+}
+
+/// A card with a scrolling list of `n` lines, drawing only the ones in view.
+pub fn list(ui: &mut egui::Ui, n: usize, mut add: impl FnMut(&mut egui::Ui, usize)) {
+    crate::theme::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show_rows(ui, LINE, n, |ui, range| {
+                for i in range {
+                    add(ui, i);
+                }
+            });
+    });
+}
+
+/// One line of a list: the full width, washed on hover. `sense` click makes it open something.
+pub fn line(
+    ui: &mut egui::Ui,
+    sense: egui::Sense,
+    add: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), LINE), sense);
+    if ui.rect_contains_pointer(rect) {
+        ui.painter()
+            .rect_filled(rect, 4.0, palette(ui.ctx()).raised);
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut child);
+    if sense.senses_click() {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        r
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn row_ui(
     ui: &mut Ui,
