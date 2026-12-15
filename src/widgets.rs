@@ -131,6 +131,33 @@ pub fn row(
     );
 }
 
+/// A row that opens something: a click (or Enter or Space) anywhere on it, with an arrow on
+/// the right. `extra` adds controls of its own left of the arrow.
+pub fn link(
+    ui: &mut Ui,
+    icon: impl Into<RichText>,
+    title: &str,
+    hint: &str,
+    extra: impl FnOnce(&mut Ui),
+) -> Response {
+    let r = row_ui(
+        ui,
+        icon,
+        title,
+        hint,
+        Sense::click(),
+        CornerRadius::same(8),
+        None,
+        |ui| {
+            let arrow = RichText::new(egui_phosphor::regular::ARROW_SQUARE_OUT).weak();
+            ui.add(Label::new(arrow).selectable(false));
+            extra(ui);
+        },
+    );
+    r.widget_info(|| WidgetInfo::labeled(Role::Link, true, title));
+    r
+}
+
 /// A row with more to say: a click (or Enter or Space) opens `body` in a panel joined to
 /// its bottom edge. `control` stays usable without opening it.
 pub fn expander(
