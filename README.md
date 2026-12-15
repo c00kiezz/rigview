@@ -37,7 +37,7 @@ Rigview runs on Windows 10 and 11.
 - [x] **v0.7:** Tweaks: privacy and debloat switches you can undo, power plan, keep awake, remove preinstalled apps
 - [x] **v0.8:** Advanced tweaks: in-depth speed tweaks with risk levels, restore point, turn on every low-risk tweak at once
 - [x] **v0.9:** Quick wins: free up space in one click, search filters (size, date, type), global hotkey
-- [ ] **v0.10:** Design overhaul: a calm Windows 11 look ([design system](https://claude.ai/artifact/FzwcBg3AEzvi4cAx4LM5G1))
+- [x] **v0.10:** Design overhaul: a calm Windows 11 look ([design system](https://claude.ai/artifact/FzwcBg3AEzvi4cAx4LM5G1))
   - [x] Four themes, each with its own colors and font, in light and dark
   - [x] Mica background, custom title bar and Windows 11 side rail
   - [x] Setting rows, live tiles and motion
