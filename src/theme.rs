@@ -294,8 +294,8 @@ fn style(ctx: &egui::Context, theme: Theme, p: &Palette) {
         style.animation_time = if animate { 0.2 } else { 0.0 };
         let strong = FontFamily::Name(SEMIBOLD.into());
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(22.0, strong.clone())),
-            (TextStyle::Name(HERO.into()), FontId::new(30.0, strong)),
+            (TextStyle::Heading, FontId::new(28.0, strong.clone())),
+            (TextStyle::Name(HERO.into()), FontId::new(28.0, strong)),
             (TextStyle::Body, FontId::proportional(14.0)),
             (TextStyle::Button, FontId::proportional(14.0)),
             (TextStyle::Name(LABEL.into()), FontId::proportional(13.0)),

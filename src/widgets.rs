@@ -112,7 +112,13 @@ pub fn group(ui: &mut Ui, title: &str, rows: impl FnOnce(&mut Ui)) {
 
 /// One setting, like a row in Windows 11 Settings: an icon, the title over a one-line hint,
 /// then `control` on the right.
-pub fn row(ui: &mut Ui, icon: &str, title: &str, hint: &str, control: impl FnOnce(&mut Ui)) {
+pub fn row(
+    ui: &mut Ui,
+    icon: impl Into<RichText>,
+    title: &str,
+    hint: &str,
+    control: impl FnOnce(&mut Ui),
+) {
     row_ui(
         ui,
         icon,
@@ -129,7 +135,7 @@ pub fn row(ui: &mut Ui, icon: &str, title: &str, hint: &str, control: impl FnOnc
 /// its bottom edge. `control` stays usable without opening it.
 pub fn expander(
     ui: &mut Ui,
-    icon: &str,
+    icon: impl Into<RichText>,
     title: &str,
     hint: &str,
     control: impl FnOnce(&mut Ui),
@@ -195,7 +201,7 @@ pub fn expander(
 #[allow(clippy::too_many_arguments)]
 fn row_ui(
     ui: &mut Ui,
-    icon: &str,
+    icon: impl Into<RichText>,
     title: &str,
     hint: &str,
     sense: Sense,
@@ -239,7 +245,7 @@ fn row_ui(
     child.add_space(8.0);
     child.with_layout(Layout::left_to_right(Align::Center), |ui| {
         // Labels don't take clicks, so a click anywhere on the row opens an expander.
-        ui.add(Label::new(RichText::new(icon).size(16.0)).selectable(false));
+        ui.add(Label::new(icon.into().size(16.0)).selectable(false));
         ui.add_space(4.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
