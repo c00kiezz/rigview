@@ -12,7 +12,7 @@ use eframe::egui;
 use egui_phosphor::regular as icon;
 
 use crate::health::fetch;
-use crate::theme::{self, caption, card};
+use crate::{theme, widgets};
 use list::{Effect, Group, Risk, TWEAKS, Tweak};
 use system::{App, Applied, Plan};
 
@@ -101,9 +101,6 @@ impl TweaksPage {
                 Tab::Simple => "Each switch changes a few Windows settings. Switch it off again to put back Windows' defaults.",
                 Tab::Advanced => "In-depth tweaks to make this PC faster. Each one says what it speeds up, what you give up and how likely it is to cause trouble. Switch it off again to put back Windows' default.",
             });
-            ui.horizontal(|ui| {
-                ui.weak(format!("{}  asks Windows for admin permission.", icon::SHIELD_CHECK));
-            });
             // Always takes the same room, so the switches don't move when a message appears.
             {
                 ui.add_space(4.0);
@@ -121,7 +118,6 @@ impl TweaksPage {
                     }
                 });
             }
-            ui.add_space(8.0);
             if self.tab == Tab::Advanced {
                 self.advanced_tools(ui);
             }
@@ -138,17 +134,14 @@ impl TweaksPage {
                 ],
             };
             for (group, glyph, title) in groups {
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    caption(ui, glyph, title);
+                widgets::group(ui, title, |ui| {
                     for (i, t) in TWEAKS.iter().enumerate().filter(|(_, t)| t.group == group) {
-                        self.tweak_row(ui, i, t);
+                        self.tweak_row(ui, i, t, glyph);
                     }
                     if group == Group::Performance {
                         self.power_rows(ui);
                     }
                 });
-                ui.add_space(4.0);
             }
             if self.tab == Tab::Simple {
                 self.apps_card(ui);
@@ -157,36 +150,41 @@ impl TweaksPage {
         self.confirm_window(ui);
     }
 
-    fn tweak_row(&mut self, ui: &mut egui::Ui, i: usize, t: &Tweak) {
+    fn tweak_row(&mut self, ui: &mut egui::Ui, i: usize, t: &Tweak, glyph: &str) {
         let mut on = self.on[i];
-        ui.horizontal(|ui| {
-            if ui
-                .checkbox(&mut on, egui::RichText::new(t.title).strong())
-                .changed()
-            {
-                self.apply(&[t], on, t.title);
-            }
-            if t.needs_admin() {
-                ui.weak(icon::SHIELD_CHECK)
-                    .on_hover_text("Asks Windows for admin permission");
-            }
-            if t.group.advanced() {
-                let p = theme::palette(ui.ctx());
-                let (color, text) = match t.risk {
-                    Risk::Low => (p.good, "Low risk"),
-                    Risk::Medium => (p.warn, "Medium risk"),
-                    Risk::High => (p.danger, "High risk"),
-                };
-                ui.label(egui::RichText::new(text).small().color(color));
-            }
-        });
-        ui.indent(t.title, |ui| {
-            ui.weak(t.detail);
-            if !t.cost.is_empty() {
-                ui.weak(format!("You give up: {}", t.cost));
-            }
-        });
-        ui.add_space(6.0);
+        let mut changed = false;
+        let p = theme::palette(ui.ctx());
+        widgets::expander(
+            ui,
+            glyph,
+            t.title,
+            &hint(t),
+            |ui| {
+                changed = ui.add(widgets::toggle(&mut on, t.title)).changed();
+                if t.group.advanced() {
+                    let (color, text) = match t.risk {
+                        Risk::Low => (p.good, "Low risk"),
+                        Risk::Medium => (p.warn, "Medium risk"),
+                        Risk::High => (p.danger, "High risk"),
+                    };
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).small().color(color))
+                            .selectable(false),
+                    );
+                }
+            },
+            |ui| {
+                ui.label(t.detail);
+                if !t.cost.is_empty() {
+                    ui.add_space(4.0);
+                    ui.weak(format!("You give up: {}", t.cost));
+                }
+            },
+        );
+        if changed {
+            self.apply(&[t], on, t.title);
+        }
     }
 
     /// Applies the tweaks and says what happens next; `title` names them in the message.
@@ -210,85 +208,103 @@ impl TweaksPage {
     }
 
     fn advanced_tools(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            caption(ui, icon::LIFEBUOY, "Before you start");
-            ui.weak("A restore point lets you take the whole PC back to how it is now from Windows' recovery options, even if Windows won't start.");
-            ui.add_space(4.0);
-            let low: Vec<&Tweak> = TWEAKS
-                .iter()
-                .zip(&self.on)
-                .filter(|(t, on)| t.group.advanced() && t.risk == Risk::Low && !**on)
-                .map(|(t, _)| t)
-                .collect();
-            ui.horizontal(|ui| {
-                if ui
-                    .button(format!("{}  Create a restore point", icon::LIFEBUOY))
-                    .on_hover_text("Turns on System Restore for the Windows drive if it's off")
-                    .clicked()
-                {
-                    self.status = match system::restore_point() {
-                        Ok(()) => "Approve the Windows prompt. Saving the restore point takes a minute in the background.".into(),
-                        Err(e) => e,
-                    };
-                }
-                let label = format!("{}  Turn on every low-risk tweak ({})", icon::LIGHTNING, low.len());
-                if theme::primary(ui, !low.is_empty(), label).clicked() {
-                    self.apply(&low, true, "every low-risk tweak");
-                }
-            });
+        let low: Vec<&Tweak> = TWEAKS
+            .iter()
+            .zip(&self.on)
+            .filter(|(t, on)| t.group.advanced() && t.risk == Risk::Low && !**on)
+            .map(|(t, _)| t)
+            .collect();
+        widgets::group(ui, "Before you start", |ui| {
+            widgets::row(
+                ui,
+                icon::LIFEBUOY,
+                "Create a restore point",
+                "Takes the whole PC back to now, even if Windows won't start",
+                |ui| {
+                    if ui
+                        .button("Create")
+                        .on_hover_text("Turns on System Restore for the Windows drive if it's off")
+                        .clicked()
+                    {
+                        self.status = match system::restore_point() {
+                            Ok(()) => "Approve the Windows prompt. Saving the restore point takes a minute in the background.".into(),
+                            Err(e) => e,
+                        };
+                    }
+                },
+            );
+            let hint = match low.len() {
+                0 => "They're all on".to_string(),
+                n => format!("{n} not on yet"),
+            };
+            widgets::row(
+                ui,
+                icon::LIGHTNING,
+                "Turn on every low-risk tweak",
+                &hint,
+                |ui| {
+                    if theme::primary(ui, !low.is_empty(), "Turn on").clicked() {
+                        self.apply(&low, true, "every low-risk tweak");
+                    }
+                },
+            );
         });
-        ui.add_space(4.0);
     }
 
     fn power_rows(&mut self, ui: &mut egui::Ui) {
         if !self.plans.is_empty() {
-            ui.horizontal(|ui| {
-                ui.strong("Power plan");
-                let current = self
-                    .plans
-                    .iter()
-                    .find(|p| p.active)
-                    .map_or("Unknown", |p| p.name.as_str());
-                egui::ComboBox::from_id_salt("power plan")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for p in &self.plans {
-                            if ui.selectable_label(p.active, &p.name).clicked() {
-                                self.status = match system::set_plan(&p.guid) {
-                                    Ok(()) => format!("Power plan: {}.", p.name),
-                                    Err(e) => e,
-                                };
-                                self.read_at = None;
+            let current = self
+                .plans
+                .iter()
+                .find(|p| p.active)
+                .map_or("Unknown", |p| p.name.as_str())
+                .to_string();
+            let mut pick = None;
+            widgets::row(
+                ui,
+                icon::BATTERY_CHARGING,
+                "Power plan",
+                "Faster plans keep the processor at full speed and use more power",
+                |ui| {
+                    egui::ComboBox::from_id_salt("power plan")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for p in &self.plans {
+                                if ui.selectable_label(p.active, &p.name).clicked() {
+                                    pick = Some(p);
+                                }
                             }
-                        }
-                    });
-            });
-            ui.indent("power plan", |ui| {
-                ui.weak(
-                    "Higher performance plans keep the processor at full speed and use more power.",
-                )
-            });
-            ui.add_space(6.0);
+                        });
+                },
+            );
+            if let Some(p) = pick {
+                self.status = match system::set_plan(&p.guid) {
+                    Ok(()) => format!("Power plan: {}.", p.name),
+                    Err(e) => e,
+                };
+                self.read_at = None;
+            }
         }
-        if ui
-            .checkbox(
-                &mut self.keep_awake,
-                egui::RichText::new("Keep this PC awake").strong(),
-            )
-            .changed()
-        {
-            system::keep_awake(self.keep_awake);
-        }
-        ui.indent("keep awake", |ui| {
-            ui.weak("No sleep and no screen turning off while Rigview is open, for downloads or presentations. Goes back to normal when you close Rigview.")
-        });
+        let mut awake = self.keep_awake;
+        widgets::row(
+            ui,
+            icon::COFFEE,
+            "Keep this PC awake",
+            "No sleep or screen off while Rigview is open",
+            |ui| {
+                if ui
+                    .add(widgets::toggle(&mut awake, "Keep this PC awake"))
+                    .changed()
+                {
+                    system::keep_awake(awake);
+                }
+            },
+        );
+        self.keep_awake = awake;
     }
 
     fn apps_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            caption(ui, icon::PACKAGE, "Preinstalled apps");
+        widgets::group(ui, "Preinstalled apps", |ui| {
             ui.weak("Apps that come with Windows or your PC that many people never use. Removing one only affects your account, and you can get it back from the Microsoft Store.");
             ui.add_space(4.0);
             match &self.apps {
@@ -304,8 +320,7 @@ impl TweaksPage {
                 Some(Ok(apps)) => {
                     let busy = self.removing.is_some();
                     for app in apps {
-                        ui.horizontal(|ui| {
-                            ui.label(app.name);
+                        widgets::row(ui, icon::PACKAGE, app.name, "", |ui| {
                             if ui
                                 .add_enabled(
                                     !busy,
@@ -355,6 +370,21 @@ impl TweaksPage {
                     }
                 });
             });
+    }
+}
+
+/// When the tweak takes effect, and whether Windows asks for admin permission.
+fn hint(t: &Tweak) -> String {
+    let when = match t.effect {
+        Effect::Now => "Works right away",
+        Effect::Explorer => "After Explorer restarts",
+        Effect::SignOut => "After you sign out and back in",
+        Effect::Restart => "After a restart",
+    };
+    if t.needs_admin() {
+        format!("{when} · asks for admin permission")
+    } else {
+        when.into()
     }
 }
 
