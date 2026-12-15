@@ -224,7 +224,7 @@ pub fn palette(ctx: &egui::Context) -> &'static Palette {
 
 pub const HERO: &str = "hero";
 pub const LABEL: &str = "label";
-const SEMIBOLD: &str = "semibold";
+pub const SEMIBOLD: &str = "semibold";
 
 static INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 static MANROPE: &[u8] = include_bytes!("../assets/fonts/Manrope.ttf");
@@ -326,7 +326,7 @@ fn style(ctx: &egui::Context, theme: Theme, p: &Palette) {
             &mut v.widgets.hovered,
             &mut v.widgets.active,
         ] {
-            w.corner_radius = CornerRadius::same(8);
+            w.corner_radius = CornerRadius::same(4);
             w.fg_stroke.color = p.text;
         }
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
@@ -349,7 +349,7 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(12)
+        .corner_radius(8)
         .inner_margin(Margin::same(16))
         .show(ui, add)
         .inner

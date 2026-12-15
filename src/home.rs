@@ -8,6 +8,7 @@ use crate::scan::human;
 use crate::sensors::{Part, Sensors};
 use crate::theme::{self, caption, card, palette};
 use crate::vram::VramCounter;
+use crate::widgets;
 use egui_phosphor::regular as icon;
 
 const HISTORY: usize = 60;
@@ -112,10 +113,11 @@ impl Home {
                 let cpu = self.cpu.back().copied().unwrap_or(0.0);
                 tile(
                     ui,
+                    0,
                     tile_w,
                     icon::CPU,
                     "CPU",
-                    &format!("{cpu:.0}%"),
+                    cpu,
                     &format!("{} threads", self.sys.cpus().len()),
                     &self.cpu,
                     Some(100.0),
@@ -130,17 +132,18 @@ impl Home {
                 );
                 tile(
                     ui,
+                    1,
                     tile_w,
                     icon::MEMORY,
                     "Memory",
-                    &format!("{mem:.0}%"),
+                    mem,
                     &mem_sub,
                     &self.mem,
                     Some(100.0),
                     pct,
                 );
 
-                for (g, history) in self.gpus.iter().zip(&self.gpu) {
+                for (n, (g, history)) in self.gpus.iter().zip(&self.gpu).enumerate() {
                     let usage = history.back().copied().unwrap_or(0.0);
                     // sysinfo's own "used" was wrong (0 MB) on NVIDIA, so it comes from Windows' counter.
                     let used = self.vram_used.get(model(g)).copied();
@@ -153,10 +156,11 @@ impl Home {
                     };
                     tile(
                         ui,
+                        2 + n,
                         tile_w,
                         icon::GRAPHICS_CARD,
                         "GPU",
-                        &format!("{usage:.0}%"),
+                        usage,
                         &sub,
                         history,
                         Some(100.0),
@@ -166,10 +170,11 @@ impl Home {
 
                 tile(
                     ui,
+                    2 + self.gpus.len(),
                     tile_w,
                     icon::WIFI_HIGH,
                     "Network",
-                    &format!("{}/s", human(self.down)),
+                    self.down as f32,
                     &format!(
                         "{} down   {} {}/s up",
                         icon::ARROW_DOWN,
@@ -297,40 +302,59 @@ fn push(history: &mut VecDeque<f32>, value: f32) {
 }
 
 /// One stat: caption, big current value, a detail line and a chart of the last minute.
+/// Tile `n` fades up 40 ms after the one before it, and its number glides between readings.
 #[allow(clippy::too_many_arguments)]
 fn tile(
     ui: &mut egui::Ui,
+    n: usize,
     width: f32,
     icon: &str,
     title: &str,
-    value: &str,
+    value: f32,
     detail: &str,
     history: &VecDeque<f32>,
     max: Option<f32>,
     fmt: fn(f32) -> String,
 ) {
-    card(ui, |ui| {
-        // The tile row is horizontal; the tile's own content stacks.
-        ui.vertical(|ui| {
-            ui.set_width(width - 34.0); // minus the card's margin and border
-            ui.spacing_mut().item_spacing.y = 4.0;
-            caption(ui, icon, title);
-            ui.label(
-                egui::RichText::new(value).text_style(egui::TextStyle::Name(theme::HERO.into())),
-            );
-            ui.add(egui::Label::new(egui::RichText::new(detail).weak()).truncate());
-            ui.add_space(6.0);
-            sparkline(ui, history, max, fmt);
+    let id = egui::Id::unique(("tile", n));
+    let delay = n as f32 * 0.04;
+    let shown = widgets::tween(ui, id.with("value"), value);
+    let drawn = widgets::entrance(ui, id.with("draw"), delay, widgets::DRAW);
+    ui.scope(|ui| {
+        ui.multiply_opacity(widgets::entrance(ui, id, delay, widgets::MED));
+        card(ui, |ui| {
+            // The tile row is horizontal; the tile's own content stacks.
+            ui.vertical(|ui| {
+                ui.set_width(width - 34.0); // minus the card's margin and border
+                ui.spacing_mut().item_spacing.y = 4.0;
+                caption(ui, icon, title);
+                ui.label(
+                    egui::RichText::new(fmt(shown))
+                        .text_style(egui::TextStyle::Name(theme::HERO.into())),
+                );
+                ui.add(egui::Label::new(egui::RichText::new(detail).weak()).truncate());
+                ui.add_space(6.0);
+                sparkline(ui, history, max, fmt, drawn);
+            });
         });
     });
 }
 
-/// Area chart of the last minute. Hover shows the value at that moment.
-fn sparkline(ui: &mut egui::Ui, values: &VecDeque<f32>, max: Option<f32>, fmt: fn(f32) -> String) {
+/// Area chart of the last minute, drawn in from the left as `drawn` goes 0 to 1.
+/// Hover shows the value at that moment.
+fn sparkline(
+    ui: &mut egui::Ui,
+    values: &VecDeque<f32>,
+    max: Option<f32>,
+    fmt: fn(f32) -> String,
+    drawn: f32,
+) {
     let p = palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
+    let mut shown = rect;
+    shown.set_width(rect.width() * drawn);
+    let painter = ui.painter_at(shown);
     let top = max.unwrap_or_else(|| values.iter().copied().fold(1.0, f32::max));
     let step = rect.width() / (HISTORY - 1) as f32;
     let point = |i: usize, v: f32| {
@@ -352,7 +376,7 @@ fn sparkline(ui: &mut egui::Ui, values: &VecDeque<f32>, max: Option<f32>, fmt: f
             .enumerate()
             .map(|(i, &v)| point(i, v))
             .collect();
-        let fill = p.series.gamma_multiply(0.18);
+        let fill = p.series.gamma_multiply(0.12);
         for pair in line.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             painter.add(egui::Shape::convex_polygon(
