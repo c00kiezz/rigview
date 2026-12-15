@@ -7,19 +7,54 @@ use std::time::SystemTime;
 
 use crate::junk::{self, Found};
 use crate::scan::human;
-use crate::theme::{self, caption, card};
+use crate::{theme, widgets};
 
-const BUILT_IN: [(&str, &str, &str); 6] = [
-    (icon::WIFI_HIGH, "Wi-Fi", "ms-settings:network-wifi"),
-    (icon::SPEAKER_HIGH, "Sound and volume", "ms-settings:sound"),
-    (icon::POWER, "Power and sleep", "ms-settings:powersleep"),
-    (icon::MONITOR, "Display", "ms-settings:display"),
+/// Asks before emptying the Recycle Bin instead of opening anything.
+const EMPTY_BIN: &str = "rigview:empty-bin";
+
+const BUILT_IN: [(&str, &str, &str, &str); 7] = [
+    (
+        icon::WIFI_HIGH,
+        "Wi-Fi",
+        "Networks and connections",
+        "ms-settings:network-wifi",
+    ),
+    (
+        icon::SPEAKER_HIGH,
+        "Sound and volume",
+        "Output, input and volume",
+        "ms-settings:sound",
+    ),
+    (
+        icon::POWER,
+        "Power and sleep",
+        "Sleep, screen off and power mode",
+        "ms-settings:powersleep",
+    ),
+    (
+        icon::MONITOR,
+        "Display",
+        "Brightness, scale and resolution",
+        "ms-settings:display",
+    ),
     (
         icon::APP_WINDOW,
         "Installed apps",
+        "Uninstall or change apps",
         "ms-settings:appsfeatures",
     ),
-    (icon::DOWNLOAD_SIMPLE, "Downloads folder", "shell:Downloads"),
+    (
+        icon::DOWNLOAD_SIMPLE,
+        "Downloads folder",
+        "Opens in File Explorer",
+        "shell:Downloads",
+    ),
+    (
+        icon::TRASH,
+        "Empty Recycle Bin",
+        "Asks first, then deletes it all for good",
+        EMPTY_BIN,
+    ),
 ];
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -50,92 +85,30 @@ pub struct Actions {
 
 impl Actions {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        theme::page_title(ui, "Quick actions");
-        self.free_space(ui);
-        ui.add_space(12.0);
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            caption(ui, icon::LIGHTNING, "Windows");
-            ui.horizontal_wrapped(|ui| {
-                for (glyph, label, target) in BUILT_IN {
-                    if ui
-                        .add(
-                            egui::Button::new(format!("{glyph}  {label}"))
-                                .min_size(egui::vec2(0.0, 36.0)),
-                        )
-                        .clicked()
-                    {
-                        self.run(target);
-                    }
-                }
-                if ui
-                    .add(
-                        egui::Button::new(format!("{}  Empty Recycle Bin", icon::TRASH))
-                            .min_size(egui::vec2(0.0, 36.0)),
-                    )
-                    .clicked()
-                {
-                    self.confirm_empty_bin = true;
-                }
-            });
-        });
-        ui.add_space(12.0);
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            caption(ui, icon::SQUARES_FOUR, "Your buttons");
-            let mut remove = None;
-            ui.horizontal_wrapped(|ui| {
-                for (i, a) in self.custom.clone().iter().enumerate() {
-                    if ui
-                        .add(egui::Button::new(&a.label).min_size(egui::vec2(0.0, 36.0)))
-                        .on_hover_text(&a.target)
-                        .clicked()
-                    {
-                        self.run(&a.target);
-                    }
-                    if ui
-                        .small_button(icon::X)
-                        .on_hover_text(format!("Remove {}", a.label))
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                    ui.add_space(8.0);
-                }
-            });
-            if let Some(i) = remove {
-                self.custom.remove(i);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            theme::page_title(ui, "Quick actions");
+            if !self.status.is_empty() {
+                ui.label(&self.status);
             }
-            if self.custom.is_empty() {
-                ui.weak("None yet. Add one below.");
-            }
-            ui.add_space(8.0);
-
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_label)
-                        .hint_text("Name")
-                        .desired_width(140.0),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_target)
-                        .hint_text(r"C:\path\app.exe, a folder, or a website")
-                        .desired_width(320.0),
-                );
-                let ready = !self.new_label.trim().is_empty() && !self.new_target.trim().is_empty();
-                if theme::primary(ui, ready, format!("{}  Add", icon::PLUS)).clicked() {
-                    self.custom.push(Action {
-                        label: std::mem::take(&mut self.new_label).trim().into(),
-                        target: std::mem::take(&mut self.new_target).trim().into(),
+            self.free_space(ui);
+            widgets::group(ui, "Windows", |ui| {
+                let columns = if ui.available_width() >= 560.0 { 2 } else { 1 };
+                for chunk in BUILT_IN.chunks(columns) {
+                    ui.columns(columns, |cols| {
+                        for (ui, (glyph, label, hint, target)) in cols.iter_mut().zip(chunk) {
+                            if widgets::link(ui, *glyph, label, hint, |_| {}).clicked() {
+                                if *target == EMPTY_BIN {
+                                    self.confirm_empty_bin = true;
+                                } else {
+                                    self.run(target);
+                                }
+                            }
+                        }
                     });
                 }
             });
+            self.your_buttons(ui);
         });
-
-        if !self.status.is_empty() {
-            ui.add_space(8.0);
-            ui.label(&self.status);
-        }
 
         if self.confirm_empty_bin {
             egui::Window::new("Empty Recycle Bin?")
@@ -160,6 +133,55 @@ impl Actions {
         }
     }
 
+    fn your_buttons(&mut self, ui: &mut egui::Ui) {
+        widgets::group(ui, "Your buttons", |ui| {
+            let mut remove = None;
+            for (i, a) in self.custom.clone().iter().enumerate() {
+                let r = widgets::link(ui, icon::SQUARES_FOUR, &a.label, &a.target, |ui| {
+                    if ui
+                        .small_button(icon::X)
+                        .on_hover_text(format!("Remove {}", a.label))
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
+                if r.clicked() {
+                    self.run(&a.target);
+                }
+            }
+            if let Some(i) = remove {
+                self.custom.remove(i);
+            }
+            widgets::row(
+                ui,
+                icon::PLUS,
+                "Add a button",
+                "An app, a folder or a website",
+                |ui| {
+                    let ready =
+                        !self.new_label.trim().is_empty() && !self.new_target.trim().is_empty();
+                    if theme::primary(ui, ready, "Add").clicked() {
+                        self.custom.push(Action {
+                            label: std::mem::take(&mut self.new_label).trim().into(),
+                            target: std::mem::take(&mut self.new_target).trim().into(),
+                        });
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_target)
+                            .hint_text(r"C:\path\app.exe, a folder or a website")
+                            .desired_width(260.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_label)
+                            .hint_text("Name")
+                            .desired_width(120.0),
+                    );
+                },
+            );
+        });
+    }
+
     fn free_space(&mut self, ui: &mut egui::Ui) {
         if let Some(rx) = &self.cleaning
             && let Ok((freed, skipped)) = rx.try_recv()
@@ -179,35 +201,49 @@ impl Actions {
                 junk::measure(&junk::places(), SystemTime::now())
             });
         }
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            caption(ui, icon::BROOM, "Free up space");
-            ui.weak("Deletes files that Windows and apps make again when they need them. Your own files are never touched, and files in use are skipped.");
-            ui.add_space(4.0);
-            let Some(found) = &mut self.junk else {
-                ui.horizontal(|ui| {
+        widgets::group(ui, "Free up space", |ui| {
+            let measuring = |ui: &mut egui::Ui, text| {
+                widgets::row(ui, icon::BROOM, text, "", |ui| {
                     ui.spinner();
-                    ui.label(if self.cleaning.is_some() {
+                })
+            };
+            let Some(found) = &mut self.junk else {
+                measuring(
+                    ui,
+                    if self.cleaning.is_some() {
                         "Cleaning…"
                     } else {
                         "Measuring…"
-                    });
-                });
+                    },
+                );
                 return;
             };
-            if found.is_empty() {
-                ui.label("Nothing to clean up right now.");
-                return;
-            }
-            for f in found.iter_mut() {
-                let label = format!("{}  ({})", f.name, human(f.size()));
-                ui.checkbox(&mut f.picked, label);
-                ui.indent(f.name, |ui| ui.weak(f.note));
-            }
-            ui.add_space(4.0);
             let total: u64 = found.iter().filter(|f| f.picked).map(Found::size).sum();
-            let label = format!("{}  Free up {}", icon::BROOM, human(total));
-            if theme::primary(ui, total > 0, label).clicked() {
+            let mut start = false;
+            widgets::row(
+                ui,
+                icon::BROOM,
+                if found.is_empty() {
+                    "Nothing to clean up right now"
+                } else {
+                    "Delete files Windows and apps make again"
+                },
+                "Your own files are never touched, and files in use are skipped",
+                |ui| {
+                    if !found.is_empty() {
+                        let label = format!("Free up {}", human(total));
+                        start = theme::primary(ui, total > 0, label).clicked();
+                    }
+                },
+            );
+            for f in found.iter_mut() {
+                widgets::row(ui, icon::FILE, f.name, f.note, |ui| {
+                    ui.add(widgets::toggle(&mut f.picked, f.name));
+                    ui.add_space(8.0);
+                    ui.weak(human(f.size()));
+                });
+            }
+            if start {
                 let found = self.junk.take().unwrap_or_default();
                 let (tx, rx) = std::sync::mpsc::channel();
                 let ctx = ui.ctx().clone();
