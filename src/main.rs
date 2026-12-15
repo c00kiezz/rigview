@@ -5,6 +5,8 @@ mod actions;
 mod alerts;
 mod app_icon;
 mod apps;
+mod health;
+mod history;
 mod home;
 mod installed;
 mod reg;
@@ -30,6 +32,7 @@ enum Page {
     Home,
     Storage,
     Apps,
+    Health,
     Actions,
     Settings,
 }
@@ -39,6 +42,7 @@ struct App {
     home: home::Home,
     storage: storage::Storage,
     apps: apps::AppsPage,
+    health: health::HealthPage,
     actions: actions::Actions,
     settings: settings::SettingsPage,
     tray: Option<tray::Tray>,
@@ -80,6 +84,7 @@ impl eframe::App for App {
                     (Page::Home, icon::HOUSE, "Home"),
                     (Page::Storage, icon::HARD_DRIVES, "Storage"),
                     (Page::Apps, icon::APP_WINDOW, "Apps"),
+                    (Page::Health, icon::HEARTBEAT, "Health"),
                     (Page::Actions, icon::LIGHTNING, "Quick actions"),
                     (Page::Settings, icon::GEAR, "Settings"),
                 ];
@@ -100,6 +105,7 @@ impl eframe::App for App {
                 Page::Home => self.home.ui(ui),
                 Page::Storage => self.storage.ui(ui),
                 Page::Apps => self.apps.ui(ui),
+                Page::Health => self.health.ui(ui),
                 Page::Actions => self.actions.ui(ui),
                 Page::Settings => self.settings.ui(ui, self.tray.is_some()),
             });
@@ -109,6 +115,7 @@ impl eframe::App for App {
         eframe::set_value(storage, eframe::APP_KEY, &self.actions);
         eframe::set_value(storage, "last_scanned", &self.storage.last_scanned);
         eframe::set_value(storage, "settings", &self.settings.settings);
+        eframe::set_value(storage, "history", &self.health.history.samples());
     }
 }
 
@@ -152,6 +159,12 @@ fn main() -> eframe::Result {
             if let Some(t) = &tray {
                 alerts::watch(sensors.clone(), t.notifier(), settings.alerts_on.clone());
             }
+            let history = history::History::start(
+                cc.storage
+                    .and_then(|s| eframe::get_value(s, "history"))
+                    .unwrap_or_default(),
+                sensors.clone(),
+            );
             Ok(Box::new(App {
                 page: Page::Home,
                 home: home::Home::new(sensors)?,
@@ -161,6 +174,7 @@ fn main() -> eframe::Result {
                         .flatten(),
                 ),
                 apps: apps::AppsPage::new()?,
+                health: health::HealthPage::new(history),
                 actions,
                 settings,
                 start_hidden: in_tray && tray.is_some(),
