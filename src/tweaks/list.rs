@@ -8,6 +8,7 @@ use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHI
 pub enum Data {
     Dword(u32),
     Text(&'static str),
+    Binary(&'static [u8]),
     /// The value isn't there.
     Missing,
     /// This whole key is removed (only used as an "off" state).
@@ -35,14 +36,36 @@ pub enum Group {
     Privacy,
     Explorer,
     Performance,
+    // Advanced tab:
+    Background,
+    Gaming,
+    Responsiveness,
+}
+
+impl Group {
+    pub fn advanced(self) -> bool {
+        matches!(
+            self,
+            Group::Background | Group::Gaming | Group::Responsiveness
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+/// Ordered from least to most disruptive, so a batch reports the strongest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effect {
     Now,
     /// File Explorer and the taskbar pick it up after a restart of Explorer.
     Explorer,
     SignOut,
+    Restart,
 }
 
 pub struct Tweak {
@@ -51,7 +74,25 @@ pub struct Tweak {
     pub detail: &'static str,
     pub effect: Effect,
     pub values: &'static [Value],
+    /// Advanced tweaks only: how likely something you use stops working well.
+    pub risk: Risk,
+    /// Advanced tweaks only: what you give up.
+    pub cost: &'static str,
+    /// Extra admin commands for turning it on and off, run after the registry changes.
+    pub commands: (&'static str, &'static str),
 }
+
+/// The fields simple tweaks don't use.
+const SIMPLE: Tweak = Tweak {
+    group: Group::Privacy,
+    title: "",
+    detail: "",
+    effect: Effect::Now,
+    values: &[],
+    risk: Risk::Low,
+    cost: "",
+    commands: ("", ""),
+};
 
 impl Value {
     /// Machine-wide settings and policies can only be changed with admin rights.
@@ -73,6 +114,7 @@ impl Data {
         match *self {
             Dword(n) => current == Some(&n.to_le_bytes()[..]),
             Text(s) => current.is_some_and(|b| crate::reg::utf16(b) == s),
+            Binary(bytes) => current == Some(bytes),
             Missing | NoKey(_) => current.is_none(),
         }
     }
@@ -80,7 +122,7 @@ impl Data {
 
 impl Tweak {
     pub fn needs_admin(&self) -> bool {
-        self.values.iter().any(Value::needs_admin)
+        self.values.iter().any(Value::needs_admin) || !self.commands.0.is_empty()
     }
 
     /// On when every value is in its "on" state. `read` gives a value's current bytes.
@@ -89,11 +131,12 @@ impl Tweak {
     }
 }
 
-/// One `cmd` line of `reg` commands that puts the admin-only values in the wanted state;
-/// empty when the tweak has none.
-pub fn admin_command(values: &[Value], on: bool) -> String {
-    let commands: Vec<String> = values
+/// One `cmd` line that puts the tweaks' admin-only values in the wanted state and runs
+/// their extra commands; empty when there's nothing that needs admin.
+pub fn admin_command(tweaks: &[&Tweak], on: bool) -> String {
+    let mut commands: Vec<String> = tweaks
         .iter()
+        .flat_map(|t| t.values)
         .filter(|v| v.needs_admin())
         .map(|v| {
             let (root, path) = (if v.hive == Hive::User { "HKCU" } else { "HKLM" }, v.path);
@@ -105,11 +148,21 @@ pub fn admin_command(values: &[Value], on: bool) -> String {
             match if on { v.on } else { v.off } {
                 Dword(n) => format!(r#"reg add "{root}\{path}" {name} /t REG_DWORD /d {n} /f"#),
                 Text(s) => format!(r#"reg add "{root}\{path}" {name} /t REG_SZ /d "{s}" /f"#),
+                Binary(bytes) => {
+                    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                    format!(r#"reg add "{root}\{path}" {name} /t REG_BINARY /d {hex} /f"#)
+                }
                 Missing => format!(r#"reg delete "{root}\{path}" {name} /f"#),
                 NoKey(key) => format!(r#"reg delete "{root}\{key}" /f"#),
             }
         })
         .collect();
+    for t in tweaks {
+        let extra = if on { t.commands.0 } else { t.commands.1 };
+        if !extra.is_empty() {
+            commands.push(extra.to_string());
+        }
+    }
     commands.join(" & ")
 }
 
@@ -139,6 +192,21 @@ const fn off_switch(path: &'static str, name: &'static str) -> Value {
     user(path, name, Dword(0), Dword(1))
 }
 
+/// A Windows service's start type: 2 automatic, 3 manual, 4 disabled.
+macro_rules! service {
+    ($name:literal, $on:expr, $off:expr) => {
+        machine(
+            concat!(r"SYSTEM\CurrentControlSet\Services\", $name),
+            "Start",
+            Dword($on),
+            Dword($off),
+        )
+    };
+}
+
+const MMCSS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
+const GAMES: &str =
+    r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games";
 const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
 const ADV: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 
@@ -185,6 +253,7 @@ pub const TWEAKS: &[Tweak] = &[
                 Missing,
             ),
         ],
+        ..SIMPLE
     },
     Tweak {
         group: Privacy,
@@ -213,6 +282,7 @@ pub const TWEAKS: &[Tweak] = &[
                 Missing,
             ),
         ],
+        ..SIMPLE
     },
     Tweak {
         group: Privacy,
@@ -225,6 +295,7 @@ pub const TWEAKS: &[Tweak] = &[
             Dword(1),
             Dword(3),
         )],
+        ..SIMPLE
     },
     Tweak {
         group: Privacy,
@@ -237,6 +308,7 @@ pub const TWEAKS: &[Tweak] = &[
             Dword(1),
             Missing,
         )],
+        ..SIMPLE
     },
     Tweak {
         group: Privacy,
@@ -265,6 +337,7 @@ pub const TWEAKS: &[Tweak] = &[
                 Missing,
             ),
         ],
+        ..SIMPLE
     },
     Tweak {
         group: Privacy,
@@ -309,6 +382,7 @@ pub const TWEAKS: &[Tweak] = &[
                 Missing,
             ),
         ],
+        ..SIMPLE
     },
     Tweak {
         group: Explorer,
@@ -321,6 +395,7 @@ pub const TWEAKS: &[Tweak] = &[
             Dword(1),
             Dword(0),
         )],
+        ..SIMPLE
     },
     Tweak {
         group: Explorer,
@@ -333,6 +408,7 @@ pub const TWEAKS: &[Tweak] = &[
             Text(""),
             NoKey(r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"),
         )],
+        ..SIMPLE
     },
     Tweak {
         group: Explorer,
@@ -340,6 +416,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "See \"photo.jpg\" instead of \"photo\", so a fake \"invoice.pdf.exe\" stands out.",
         effect: Effect::Explorer,
         values: &[user(ADV, "HideFileExt", Dword(0), Dword(1))],
+        ..SIMPLE
     },
     Tweak {
         group: Explorer,
@@ -347,6 +424,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Folders like AppData show up in File Explorer.",
         effect: Effect::Explorer,
         values: &[user(ADV, "Hidden", Dword(1), Dword(2))],
+        ..SIMPLE
     },
     Tweak {
         group: Explorer,
@@ -354,6 +432,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Start on your drives instead of Home and recent files.",
         effect: Effect::Now,
         values: &[user(ADV, "LaunchTo", Dword(1), Missing)],
+        ..SIMPLE
     },
     Tweak {
         group: Explorer,
@@ -361,6 +440,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "One less button on the taskbar. Win+Tab still opens Task View.",
         effect: Effect::Now,
         values: &[off_switch(ADV, "ShowTaskViewButton")],
+        ..SIMPLE
     },
     Tweak {
         group: Performance,
@@ -374,6 +454,7 @@ pub const TWEAKS: &[Tweak] = &[
                 "AppCaptureEnabled",
             ),
         ],
+        ..SIMPLE
     },
     Tweak {
         group: Performance,
@@ -394,6 +475,7 @@ pub const TWEAKS: &[Tweak] = &[
                 Missing,
             ),
         ],
+        ..SIMPLE
     },
     Tweak {
         group: Performance,
@@ -404,6 +486,7 @@ pub const TWEAKS: &[Tweak] = &[
             r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
             "EnableTransparency",
         )],
+        ..SIMPLE
     },
     Tweak {
         group: Performance,
@@ -425,6 +508,7 @@ pub const TWEAKS: &[Tweak] = &[
                 Text("10"),
             ),
         ],
+        ..SIMPLE
     },
     Tweak {
         group: Performance,
@@ -437,6 +521,250 @@ pub const TWEAKS: &[Tweak] = &[
             Text("506"),
             Text("510"),
         )],
+        ..SIMPLE
+    },
+    // ---- Advanced: each says what it speeds up, what it costs and how risky it is. ----
+    Tweak {
+        group: Background,
+        title: "Turn off SysMain (Superfetch)",
+        detail: "Stops Windows preloading apps into memory, which can keep the disk and memory busy on PCs with little RAM.",
+        cost: "Apps you use often can open a bit slower, most noticeably from a hard drive.",
+        risk: Risk::Medium,
+        effect: Effect::Restart,
+        values: &[service!("SysMain", 4, 2)],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Background,
+        title: "Turn off search indexing",
+        detail: "Stops Windows reading your files in the background to build its search index.",
+        cost: "Searching from Start, File Explorer and Outlook gets slower and won't find words inside files.",
+        risk: Risk::Medium,
+        effect: Effect::Restart,
+        values: &[service!("WSearch", 4, 2)],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Background,
+        title: "Turn off usage and error reporting services",
+        detail: "Stops the services that send usage data and crash reports to Microsoft.",
+        cost: "Microsoft doesn't get your crash reports, so fixes for your problems may come later.",
+        risk: Risk::Low,
+        effect: Effect::Restart,
+        values: &[service!("DiagTrack", 4, 2), service!("WerSvc", 4, 3)],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Background,
+        title: "Stop Store apps running in the background",
+        detail: "Apps from the Microsoft Store only run while you have them open.",
+        cost: "Apps like Phone Link, Mail or Teams won't notify or sync until you open them.",
+        risk: Risk::Medium,
+        effect: Effect::Now,
+        values: &[user(
+            r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications",
+            "GlobalUserDisabled",
+            Dword(1),
+            Missing,
+        )],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Background,
+        title: "Don't share updates with other PCs",
+        detail: "Windows stops uploading updates it downloaded to other PCs on the internet.",
+        cost: "None for most people. Updates still download normally.",
+        risk: Risk::Low,
+        effect: Effect::Now,
+        values: &[machine(
+            r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
+            "DODownloadMode",
+            Dword(0),
+            Missing,
+        )],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Background,
+        title: "Stop Edge running after you close it",
+        detail: "Edge stops starting with Windows and staying in memory in the background.",
+        cost: "Edge opens a moment slower.",
+        risk: Risk::Low,
+        effect: Effect::Now,
+        values: &[
+            machine(
+                r"SOFTWARE\Policies\Microsoft\Edge",
+                "StartupBoostEnabled",
+                Dword(0),
+                Missing,
+            ),
+            machine(
+                r"SOFTWARE\Policies\Microsoft\Edge",
+                "BackgroundModeEnabled",
+                Dword(0),
+                Missing,
+            ),
+        ],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Background,
+        title: "Turn off hibernation",
+        detail: "Deletes the hibernation file, which frees disk space about the size of your RAM.",
+        cost: "No Hibernate, and no Fast startup, so a cold start takes a few seconds longer. Not for laptops.",
+        risk: Risk::Medium,
+        effect: Effect::Now,
+        values: &[machine(
+            r"SYSTEM\CurrentControlSet\Control\Power",
+            "HibernateEnabled",
+            Dword(0),
+            Dword(1),
+        )],
+        commands: ("powercfg /hibernate off", "powercfg /hibernate on"),
+    },
+    Tweak {
+        group: Gaming,
+        title: "Hardware-accelerated GPU scheduling",
+        detail: "The graphics card manages its own memory, which can lower input lag. Needed for frame generation in newer games.",
+        cost: "Rarely, stutter with older graphics drivers. Switching it off turns it off rather than leaving it to Windows.",
+        risk: Risk::Low,
+        effect: Effect::Restart,
+        values: &[machine(
+            r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+            "HwSchMode",
+            Dword(2),
+            Dword(1),
+        )],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Gaming,
+        title: "Give games priority",
+        detail: "Windows' multimedia scheduler gives games more CPU and disk time and keeps less back for background tasks.",
+        cost: "Small or no difference on many PCs. Background downloads may slow down while you play.",
+        risk: Risk::Low,
+        effect: Effect::Restart,
+        values: &[
+            machine(MMCSS, "SystemResponsiveness", Dword(10), Dword(20)),
+            machine(GAMES, "Priority", Dword(6), Dword(2)),
+            machine(GAMES, "Scheduling Category", Text("High"), Text("Medium")),
+            machine(GAMES, "SFIO Priority", Text("High"), Text("Normal")),
+        ],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Gaming,
+        title: "Turn off network throttling",
+        detail: "Windows stops slowing network traffic while audio or video plays.",
+        cost: "Small or no difference on most connections.",
+        risk: Risk::Low,
+        effect: Effect::Restart,
+        values: &[machine(
+            MMCSS,
+            "NetworkThrottlingIndex",
+            Dword(0xFFFF_FFFF),
+            Dword(10),
+        )],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Gaming,
+        title: "Turn off Memory integrity",
+        detail: "Memory integrity checks every driver with virtualisation, which can cost a few percent of frame rate in games.",
+        cost: "Removes a protection against malicious and vulnerable drivers. Microsoft suggests this only for gaming PCs.",
+        risk: Risk::High,
+        effect: Effect::Restart,
+        values: &[machine(
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+            "Enabled",
+            Dword(0),
+            Dword(1),
+        )],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Responsiveness,
+        title: "Turn off animations",
+        detail: "Windows open, close and minimise instantly, and menus don't fade.",
+        cost: "Windows looks less smooth.",
+        risk: Risk::Low,
+        effect: Effect::SignOut,
+        values: &[
+            user(
+                r"Control Panel\Desktop",
+                "UserPreferencesMask",
+                Binary(&[0x90, 0x12, 0x07, 0x80, 0x10, 0, 0, 0]),
+                Binary(&[0x9E, 0x1E, 0x07, 0x80, 0x12, 0, 0, 0]),
+            ),
+            user(
+                r"Control Panel\Desktop\WindowMetrics",
+                "MinAnimate",
+                Text("0"),
+                Text("1"),
+            ),
+            off_switch(ADV, "TaskbarAnimations"),
+        ],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Responsiveness,
+        title: "Snappier menus",
+        detail: "Menus open after 0.2 seconds instead of 0.4 when you hover.",
+        cost: "Menus can open when you only pass over them.",
+        risk: Risk::Low,
+        effect: Effect::SignOut,
+        values: &[user(
+            r"Control Panel\Desktop",
+            "MenuShowDelay",
+            Text("200"),
+            Text("400"),
+        )],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Responsiveness,
+        title: "Faster key repeat",
+        detail: "Holding a key repeats it after the shortest wait.",
+        cost: "Easier to type a letter twice by accident.",
+        risk: Risk::Low,
+        effect: Effect::SignOut,
+        values: &[user(
+            r"Control Panel\Keyboard",
+            "KeyboardDelay",
+            Text("0"),
+            Text("1"),
+        )],
+        ..SIMPLE
+    },
+    Tweak {
+        group: Responsiveness,
+        title: "Faster shut down",
+        detail: "Windows waits 2 seconds instead of 5 or more for apps and services to close when you shut down.",
+        cost: "An app that hangs while closing is ended sooner, and unsaved work in it is lost.",
+        risk: Risk::Medium,
+        effect: Effect::SignOut,
+        values: &[
+            user(r"Control Panel\Desktop", "AutoEndTasks", Text("1"), Missing),
+            user(
+                r"Control Panel\Desktop",
+                "HungAppTimeout",
+                Text("2000"),
+                Missing,
+            ),
+            user(
+                r"Control Panel\Desktop",
+                "WaitToKillAppTimeout",
+                Text("2000"),
+                Missing,
+            ),
+            machine(
+                r"SYSTEM\CurrentControlSet\Control",
+                "WaitToKillServiceTimeout",
+                Text("2000"),
+                Text("5000"),
+            ),
+        ],
+        ..SIMPLE
     },
 ];
 
@@ -491,14 +819,62 @@ mod tests {
                 .needs_admin()
         );
         assert_eq!(
-            admin_command(copilot.values, true),
+            admin_command(&[copilot], true),
             r#"reg add "HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot" /v "TurnOffWindowsCopilot" /t REG_DWORD /d 1 /f & reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot" /v "TurnOffWindowsCopilot" /t REG_DWORD /d 1 /f & reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked" /v "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}" /t REG_SZ /d "" /f"#
         );
         assert_eq!(
-            admin_command(copilot.values, false),
+            admin_command(&[copilot], false),
             r#"reg delete "HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot" /v "TurnOffWindowsCopilot" /f & reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot" /v "TurnOffWindowsCopilot" /f & reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked" /v "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}" /f"#
         );
-        assert_eq!(admin_command(TWEAKS[8].values, true), "");
+        assert_eq!(admin_command(&[&TWEAKS[8]], true), "");
+    }
+
+    #[test]
+    fn binary_values_compare_byte_for_byte() {
+        assert!(Binary(&[0x90, 0x12]).matches(Some(&[0x90, 0x12])));
+        assert!(!Binary(&[0x90, 0x12]).matches(Some(&[0x90, 0x13])));
+        assert!(!Binary(&[0x90]).matches(None));
+    }
+
+    #[test]
+    fn extra_admin_commands_run_after_the_registry_and_count_as_admin() {
+        let hibernation = find("Turn off hibernation");
+        assert!(hibernation.needs_admin());
+        assert!(admin_command(&[hibernation], true).ends_with(" & powercfg /hibernate off"));
+        assert!(admin_command(&[hibernation], false).ends_with(" & powercfg /hibernate on"));
+    }
+
+    #[test]
+    fn turning_on_every_low_risk_tweak_fits_in_one_command_line() {
+        let low: Vec<&Tweak> = TWEAKS
+            .iter()
+            .filter(|t| t.group.advanced() && t.risk == Risk::Low)
+            .collect();
+        assert!(low.len() >= 5);
+        let command = admin_command(&low, true);
+        assert!(
+            command.len() < 8000,
+            "cmd.exe stops at 8191 characters: {}",
+            command.len()
+        );
+        assert_eq!(
+            command.matches(" & ").count() + 1,
+            low.iter()
+                .map(|t| t.values.iter().filter(|v| v.needs_admin()).count()
+                    + usize::from(!t.commands.0.is_empty()))
+                .sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn advanced_tweaks_say_what_they_cost_and_simple_ones_stay_simple() {
+        for t in TWEAKS {
+            assert_eq!(t.group.advanced(), !t.cost.is_empty(), "{}", t.title);
+        }
+    }
+
+    fn find(title: &str) -> &'static Tweak {
+        TWEAKS.iter().find(|t| t.title == title).unwrap()
     }
 
     #[test]
