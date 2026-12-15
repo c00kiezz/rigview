@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-const KINDS: &[(&str, &[&str])] = &[
+pub const KINDS: &[(&str, &[&str])] = &[
     (
         "Images",
         &[
@@ -25,6 +25,15 @@ const KINDS: &[(&str, &[&str])] = &[
     ("Archives", &["zip", "rar", "7z", "tar", "gz", "bz2", "xz"]),
     ("Installers", &["exe", "msi", "msix", "appx"]),
 ];
+
+/// The kind of file by its extension, such as "Images"; None for unknown types.
+pub fn kind(file: &Path) -> Option<&'static str> {
+    let ext = file.extension()?.to_str()?.to_lowercase();
+    KINDS
+        .iter()
+        .find(|(_, exts)| exts.contains(&ext.as_str()))
+        .map(|(kind, _)| *kind)
+}
 
 /// The files lying directly in `folder` (not in subfolders).
 pub fn loose_files(folder: &Path) -> Vec<PathBuf> {
@@ -48,11 +57,7 @@ pub fn plan(
     files
         .iter()
         .filter_map(|from| {
-            let ext = from.extension()?.to_str()?.to_lowercase();
-            let (kind, _) = KINDS
-                .iter()
-                .find(|(_, exts)| exts.contains(&ext.as_str()))?;
-            let to = folder.join(kind).join(from.file_name()?);
+            let to = folder.join(kind(from)?).join(from.file_name()?);
             (!exists(&to)).then(|| (from.clone(), to))
         })
         .collect()

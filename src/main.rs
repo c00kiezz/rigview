@@ -9,6 +9,7 @@ mod health;
 mod history;
 mod home;
 mod installed;
+mod junk;
 mod reg;
 mod scan;
 mod sensors;

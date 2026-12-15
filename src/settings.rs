@@ -98,6 +98,18 @@ impl SettingsPage {
                 ),
             );
             ui.weak("Click the tray icon to open Rigview again. Right-click it to quit.");
+            ui.add_space(4.0);
+            let key = crate::tray::HOTKEY_NAME;
+            if crate::tray::HOTKEY.load(std::sync::atomic::Ordering::Relaxed) {
+                ui.label(format!(
+                    "{}  Press {key} anywhere to bring Rigview up.",
+                    icon::KEYBOARD
+                ));
+            } else if has_tray {
+                ui.weak(format!(
+                    "{key} is already used by another app, so Rigview's shortcut is off."
+                ));
+            }
         });
         ui.add_space(4.0);
 

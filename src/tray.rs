@@ -1,4 +1,5 @@
-//! Tray icon with an Open / Quit menu, and Windows notifications shown from it.
+//! Tray icon with an Open / Quit menu, Windows notifications shown from it, and the
+//! Ctrl+Alt+R hotkey that brings Rigview up from anywhere.
 //! Uses the Win32 tray API directly: a hidden window receives the icon's clicks, and
 //! eframe's message loop delivers them because both windows live on the main thread.
 
@@ -6,6 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -18,6 +22,9 @@ const QUIT: usize = 2;
 static APP: AtomicIsize = AtomicIsize::new(0);
 /// Set by the tray's Quit, so closing really quits instead of going to the tray.
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
+/// Whether Ctrl+Alt+R is Rigview's; false when another app already took it.
+pub static HOTKEY: AtomicBool = AtomicBool::new(false);
+pub const HOTKEY_NAME: &str = "Ctrl+Alt+R";
 
 pub struct Tray {
     hwnd: HWND,
@@ -76,6 +83,14 @@ impl Tray {
                 let _ = DestroyWindow(hwnd);
                 return None;
             }
+            // shortcut: fixed key; make it a setting if people ask for another.
+            let ok = RegisterHotKey(
+                Some(hwnd),
+                1,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                u32::from(b'R'),
+            );
+            HOTKEY.store(ok.is_ok(), Ordering::Relaxed);
             Some(Self { hwnd })
         }
     }
@@ -88,6 +103,7 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
+            let _ = UnregisterHotKey(Some(self.hwnd), 1);
             let _ = Shell_NotifyIconW(NIM_DELETE, &base(self.hwnd));
             let _ = DestroyWindow(self.hwnd);
         }
@@ -151,6 +167,10 @@ unsafe extern "system" fn on_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_HOTKEY {
+        show_app();
+        return LRESULT(0);
+    }
     if msg != WM_TRAY {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }

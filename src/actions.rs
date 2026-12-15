@@ -2,6 +2,11 @@ use eframe::egui;
 use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
+use std::sync::mpsc::Receiver;
+use std::time::SystemTime;
+
+use crate::junk::{self, Found};
+use crate::scan::human;
 use crate::theme::{self, caption, card};
 
 const BUILT_IN: [(&str, &str, &str); 6] = [
@@ -35,11 +40,19 @@ pub struct Actions {
     confirm_empty_bin: bool,
     #[serde(skip)]
     status: String,
+    #[serde(skip)]
+    junk: Option<Vec<Found>>,
+    #[serde(skip)]
+    measuring: Option<Receiver<Vec<Found>>>,
+    #[serde(skip)]
+    cleaning: Option<Receiver<(u64, usize)>>,
 }
 
 impl Actions {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         theme::page_title(ui, "Quick actions");
+        self.free_space(ui);
+        ui.add_space(12.0);
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             caption(ui, icon::LIGHTNING, "Windows");
@@ -145,6 +158,66 @@ impl Actions {
                     });
                 });
         }
+    }
+
+    fn free_space(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.cleaning
+            && let Ok((freed, skipped)) = rx.try_recv()
+        {
+            self.cleaning = None;
+            self.junk = None; // measure again
+            self.status = match skipped {
+                0 => format!("Freed {}.", human(freed)),
+                n => format!(
+                    "Freed {}. {n} files were in use and were left alone.",
+                    human(freed)
+                ),
+            };
+        }
+        if self.cleaning.is_none() {
+            crate::health::fetch(ui.ctx(), &mut self.junk, &mut self.measuring, || {
+                junk::measure(&junk::places(), SystemTime::now())
+            });
+        }
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            caption(ui, icon::BROOM, "Free up space");
+            ui.weak("Deletes files that Windows and apps make again when they need them. Your own files are never touched, and files in use are skipped.");
+            ui.add_space(4.0);
+            let Some(found) = &mut self.junk else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(if self.cleaning.is_some() {
+                        "Cleaning…"
+                    } else {
+                        "Measuring…"
+                    });
+                });
+                return;
+            };
+            if found.is_empty() {
+                ui.label("Nothing to clean up right now.");
+                return;
+            }
+            for f in found.iter_mut() {
+                let label = format!("{}  ({})", f.name, human(f.size()));
+                ui.checkbox(&mut f.picked, label);
+                ui.indent(f.name, |ui| ui.weak(f.note));
+            }
+            ui.add_space(4.0);
+            let total: u64 = found.iter().filter(|f| f.picked).map(Found::size).sum();
+            let label = format!("{}  Free up {}", icon::BROOM, human(total));
+            if theme::primary(ui, total > 0, label).clicked() {
+                let found = self.junk.take().unwrap_or_default();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(junk::clean(&found, SystemTime::now()));
+                    ctx.request_repaint();
+                });
+                self.cleaning = Some(rx);
+            }
+        });
     }
 
     fn run(&mut self, target: &str) {
