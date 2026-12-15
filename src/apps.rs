@@ -150,20 +150,24 @@ impl AppsPage {
             let app = &self.apps[shown[i]];
             line(ui, egui::Sense::hover(), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_sized([96.0, LINE], |ui: &mut egui::Ui| {
-                        if can_end(&app.name) {
-                            let r = ui.small_button("End task");
-                            if r.clicked() {
-                                self.confirm = Some(app.clone());
+                    // A fixed-width slot, so the columns line up whatever is in it.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(96.0, LINE),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(96.0);
+                            if can_end(&app.name) {
+                                if ui.small_button("End task").clicked() {
+                                    self.confirm = Some(app.clone());
+                                }
+                            } else if app.name == "rigview" {
+                                ui.add(plain(egui::RichText::new("This app").weak()));
+                            } else {
+                                ui.add(plain(egui::RichText::new("Windows").weak()))
+                                    .on_hover_text("Part of Windows, so it can't be ended here.");
                             }
-                            r
-                        } else if app.name == "rigview" {
-                            ui.add(plain(egui::RichText::new("This app").weak()))
-                        } else {
-                            ui.add(plain(egui::RichText::new("Windows").weak()))
-                                .on_hover_text("Part of Windows, so it can't be ended here.")
-                        }
-                    });
+                        },
+                    );
                     if app.memory == 0 {
                         // Windows hides other accounts' processes from apps without admin rights.
                         ui.add_sized([80.0, LINE], plain(egui::RichText::new("–").weak()))
