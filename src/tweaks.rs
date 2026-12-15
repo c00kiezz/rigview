@@ -118,7 +118,6 @@ impl TweaksPage {
                     }
                 });
             }
-            ui.add_space(8.0);
             if self.tab == Tab::Advanced {
                 self.advanced_tools(ui);
             }
