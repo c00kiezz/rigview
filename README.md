@@ -20,6 +20,7 @@ Rigview runs on Windows 10 and 11.
 | **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
 | **Apps** | What's running grouped by app, with End task; switch startup apps on and off; every installed app with its size and Uninstall; and app updates in one click |
 | **Health** | Whether your drives are healthy and your battery is worn, how long since the last restart, Windows updates waiting or needing a restart, and CPU, memory and temperature over the last 24 hours |
+| **Tweaks** | Switch off Windows' tips, ads, tracking, web search, Copilot and Recall; tidy the taskbar and File Explorer; small speed-ups for gaming; pick a power plan; keep the PC awake; remove preinstalled apps. Every switch can be undone |
 | **Quick actions** | One click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
 | **Settings** | Light or dark theme, start with Windows, keep running in the tray, and a notification when a drive is almost full or a CPU or GPU runs very hot |
 
@@ -33,8 +34,9 @@ Rigview runs on Windows 10 and 11.
 - [x] **v0.4:** Settings: theme, start with Windows, tray icon, alerts
 - [x] **v0.5:** Apps+: installed apps with sizes and Uninstall, app updates, switch startup apps on and off
 - [x] **v0.6:** Health: disk and battery health, 24-hour history of usage and temperatures, uptime and pending Windows updates
-- [ ] **v0.7:** Quick wins: free up space in one click, search filters (size, date, type), power mode, keep awake, global hotkey
-- [ ] **v0.8:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
+- [x] **v0.7:** Tweaks: privacy and debloat switches you can undo, power plan, keep awake, remove preinstalled apps
+- [ ] **v0.8:** Quick wins: free up space in one click, search filters (size, date, type), global hotkey
+- [ ] **v0.9:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
 
 Windows comes first. The code keeps Windows-only parts separate so other platforms can be added.
@@ -55,6 +57,10 @@ git clone https://github.com/c00kiezz/rigview
 cd rigview
 cargo run --release
 ```
+
+## Thanks
+
+The Tweaks page uses the settings and Windows defaults documented by [Win11Debloat](https://github.com/Raphire/Win11Debloat) and [winutil](https://github.com/ChrisTitusTech/winutil), both MIT licensed. Rigview has its own implementation and is not affiliated with either.
 
 ## License
 

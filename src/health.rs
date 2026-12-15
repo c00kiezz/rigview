@@ -186,7 +186,7 @@ impl HealthPage {
 }
 
 /// Runs `work` on a thread when `slot` is empty, and fills `slot` when it's done.
-fn fetch<T: Send + 'static>(
+pub(crate) fn fetch<T: Send + 'static>(
     ctx: &egui::Context,
     slot: &mut Option<T>,
     job: &mut Option<Receiver<T>>,

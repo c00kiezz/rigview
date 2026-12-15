@@ -114,6 +114,21 @@ pub fn set_value(path: &str, name: &str, data: Option<&str>) -> windows::core::R
     write(path, name, REG_SZ, &wide)
 }
 
+/// Writes a number (REG_DWORD) under HKEY_CURRENT_USER.
+pub fn set_dword(path: &str, name: &str, data: u32) -> windows::core::Result<()> {
+    write(path, name, REG_DWORD, &data.to_le_bytes())
+}
+
+/// Deletes a key and everything under it from HKEY_CURRENT_USER. Fine if it's not there.
+pub fn delete_tree(path: &str) -> windows::core::Result<()> {
+    let r = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(path)) };
+    if r == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        r.ok()
+    }
+}
+
 /// Writes a binary value under HKEY_CURRENT_USER.
 pub fn set_binary(path: &str, name: &str, data: &[u8]) -> windows::core::Result<()> {
     write(path, name, REG_BINARY, data)
