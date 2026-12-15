@@ -35,7 +35,7 @@ pub struct Home {
 }
 
 impl Home {
-    pub fn new(ctx: egui::Context) -> Result<Self, sysinfo::Error> {
+    pub fn new(temps: Sensors) -> Result<Self, sysinfo::Error> {
         Ok(Self {
             sys: System::new()?,
             disks: Disks::new_with_refreshed_list()?,
@@ -44,7 +44,7 @@ impl Home {
             busiest: Vec::new(),
             vram: VramCounter::open(),
             vram_used: HashMap::new(),
-            temps: Sensors::start(ctx),
+            temps,
             cpu: VecDeque::new(),
             gpu: Vec::new(),
             mem: VecDeque::new(),

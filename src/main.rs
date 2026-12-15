@@ -2,19 +2,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod alerts;
 mod app_icon;
 mod apps;
 mod home;
 mod scan;
 mod sensors;
+mod settings;
 mod startup;
 mod storage;
 mod theme;
 mod tidy;
+mod tray;
 mod vram;
+
+use std::sync::atomic::Ordering;
 
 use eframe::egui;
 use egui_phosphor::regular as icon;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
@@ -22,6 +28,7 @@ enum Page {
     Storage,
     Apps,
     Actions,
+    Settings,
 }
 
 struct App {
@@ -30,10 +37,28 @@ struct App {
     storage: storage::Storage,
     apps: apps::AppsPage,
     actions: actions::Actions,
+    settings: settings::SettingsPage,
+    tray: Option<tray::Tray>,
+    /// Started by Windows at sign-in: hide in the tray once eframe has shown the window.
+    start_hidden: bool,
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if ui.ctx().input(|i| i.viewport().close_requested())
+            && self.settings.settings.close_to_tray
+            && self.tray.is_some()
+            && !tray::QUITTING.load(Ordering::Relaxed)
+        {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            tray::hide_app();
+        }
+        // shortcut: eframe always shows the window after frame 0, so it flashes for one frame; hide earlier if eframe adds a way.
+        if self.start_hidden && ui.ctx().cumulative_frame_nr() >= 1 {
+            self.start_hidden = false;
+            tray::hide_app();
+        }
         let p = theme::palette(ui.ctx());
         let nav_frame = egui::Frame::new()
             .fill(p.card)
@@ -53,6 +78,7 @@ impl eframe::App for App {
                     (Page::Storage, icon::HARD_DRIVES, "Storage"),
                     (Page::Apps, icon::APP_WINDOW, "Apps"),
                     (Page::Actions, icon::LIGHTNING, "Quick actions"),
+                    (Page::Settings, icon::GEAR, "Settings"),
                 ];
                 for (page, glyph, name) in pages {
                     let button =
@@ -72,16 +98,20 @@ impl eframe::App for App {
                 Page::Storage => self.storage.ui(ui),
                 Page::Apps => self.apps.ui(ui),
                 Page::Actions => self.actions.ui(ui),
+                Page::Settings => self.settings.ui(ui, self.tray.is_some()),
             });
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.actions);
         eframe::set_value(storage, "last_scanned", &self.storage.last_scanned);
+        eframe::set_value(storage, "settings", &self.settings.settings);
     }
 }
 
 fn main() -> eframe::Result {
+    // Windows starts Rigview this way at sign-in (see Settings): open hidden in the tray.
+    let in_tray = std::env::args().any(|a| a == "--tray");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Rigview")
@@ -103,9 +133,25 @@ fn main() -> eframe::Result {
                 .storage
                 .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
                 .unwrap_or_default();
+            let settings: settings::Settings = cc
+                .storage
+                .and_then(|s| eframe::get_value(s, "settings"))
+                .unwrap_or_default();
+            cc.egui_ctx.set_theme(settings.theme);
+            let settings = settings::SettingsPage::new(settings);
+            let tray = match cc.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(w)) => {
+                    tray::Tray::new(windows::Win32::Foundation::HWND(w.hwnd.get() as _))
+                }
+                _ => None,
+            };
+            let sensors = sensors::Sensors::start(cc.egui_ctx.clone());
+            if let Some(t) = &tray {
+                alerts::watch(sensors.clone(), t.notifier(), settings.alerts_on.clone());
+            }
             Ok(Box::new(App {
                 page: Page::Home,
-                home: home::Home::new(cc.egui_ctx.clone())?,
+                home: home::Home::new(sensors)?,
                 storage: storage::Storage::new(
                     cc.storage
                         .and_then(|s| eframe::get_value(s, "last_scanned"))
@@ -113,6 +159,9 @@ fn main() -> eframe::Result {
                 ),
                 apps: apps::AppsPage::new()?,
                 actions,
+                settings,
+                start_hidden: in_tray && tray.is_some(),
+                tray,
             }))
         }),
     )

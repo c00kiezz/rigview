@@ -1,6 +1,6 @@
 [package]
 name = "rigview"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "A fast, open-source control panel for your PC: live system stats, disk usage, file search and cleanup."
 license = "MIT OR Apache-2.0"
@@ -11,10 +11,11 @@ readme = "README.md"
 eframe = { version = "0.38.0", features = ["persistence"] }
 egui-phosphor = "0.15"
 rayon = "1.12"
+raw-window-handle = "0.6"
 serde = { version = "1.0.230", features = ["derive"] }
 sysinfo = "0.40.5"
 trash = "5.4.2"
-windows = { version = "0.62", features = ["Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_System_Performance", "Win32_System_Registry"] }
+windows = { version = "0.62", features = ["Wdk_Graphics_Direct3D", "Win32_Foundation", "Win32_System_Performance", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 wmi = "0.18.4"
 
 [build-dependencies]
