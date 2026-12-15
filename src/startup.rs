@@ -1,22 +1,48 @@
 //! Apps that start with Windows: the registry Run keys and the Startup folders,
 //! with the on/off state Task Manager and Settings keep under "StartupApproved".
-//! Read-only for other apps (switching them is left to Windows Settings); Rigview can
-//! add or remove only itself.
+//! Rigview switches apps you set up yourself on or off (as Task Manager does) and adds or
+//! removes only itself; apps set up for every user need admin rights, so those are left to Windows.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS};
 use windows::Win32::System::Registry::*;
-use windows::core::{HSTRING, PWSTR};
+
+use crate::reg::{set_binary, set_value, utf16, values};
 
 pub struct Entry {
     pub name: String,
     /// The command line, or the shortcut's path for Startup folder entries.
     pub command: String,
     pub enabled: bool,
+    /// Where its on/off switch lives under HKEY_CURRENT_USER: (key, value name). `None` for
+    /// apps set up for every user, which need admin rights to switch.
+    pub switch: Option<(String, String)>,
     /// Set up for every user of the PC rather than just you.
     pub everyone: bool,
+}
+
+/// The StartupApproved value Task Manager writes: 2 = on; 3 = off, then when it was switched off.
+fn switch_flags(on: bool, now: u64) -> Vec<u8> {
+    let mut flags = vec![0; 12];
+    if !on {
+        flags[0] = 3;
+        flags[4..].copy_from_slice(&now.to_le_bytes());
+    } else {
+        flags[0] = 2;
+    }
+    flags
+}
+
+/// Switches an app you set up yourself on or off, like Task Manager's Startup apps tab does.
+pub fn set_enabled(entry: &Entry, on: bool) -> Result<(), String> {
+    let Some((key, name)) = &entry.switch else {
+        return Err("This one is set up for every user. Change it in Windows Settings.".into());
+    };
+    // Windows FILETIME: 100 ns steps since 1601.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64 / 100 + 116_444_736_000_000_000);
+    set_binary(key, name, &switch_flags(on, now)).map_err(|e| e.message())
 }
 
 /// StartupApproved values start with a flag byte: even means on, odd means switched off.
@@ -49,45 +75,6 @@ pub fn set_rigview_starts(on: bool) -> windows::core::Result<()> {
     set_value(&format!(r"{APPROVED}\Run"), NAME, None)
 }
 
-/// Writes a text value under HKEY_CURRENT_USER, or deletes it when `data` is `None`.
-fn set_value(path: &str, name: &str, data: Option<&str>) -> windows::core::Result<()> {
-    unsafe {
-        let Some(data) = data else {
-            let r = RegDeleteKeyValueW(
-                HKEY_CURRENT_USER,
-                &HSTRING::from(path),
-                &HSTRING::from(name),
-            );
-            return if r == ERROR_FILE_NOT_FOUND {
-                Ok(())
-            } else {
-                r.ok()
-            };
-        };
-        let mut key = HKEY::default();
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            &HSTRING::from(path),
-            None,
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut key,
-            None,
-        )
-        .ok()?;
-        let wide: Vec<u8> = data
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        let r = RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(&wide));
-        let _ = RegCloseKey(key);
-        r.ok()
-    }
-}
-
 pub fn list() -> Vec<Entry> {
     let mut out = Vec::new();
     let run_keys = [
@@ -110,6 +97,7 @@ pub fn list() -> Vec<Entry> {
         for (name, data) in values(root, path) {
             out.push(Entry {
                 enabled: is_enabled(flags.get(&name).map(Vec::as_slice)),
+                switch: (!everyone).then(|| (format!(r"{APPROVED}\{approved}"), name.clone())),
                 command: utf16(&data),
                 name,
                 everyone,
@@ -154,6 +142,7 @@ pub fn list() -> Vec<Entry> {
                     .to_string_lossy()
                     .into_owned(),
                 enabled: is_enabled(flags.get(&file).map(Vec::as_slice)),
+                switch: (!everyone).then(|| (format!(r"{APPROVED}\StartupFolder"), file.clone())),
                 command: path.display().to_string(),
                 everyone,
             });
@@ -163,59 +152,10 @@ pub fn list() -> Vec<Entry> {
     out
 }
 
-/// Every value under a registry key, by name. Empty if the key doesn't exist.
-fn values(root: HKEY, path: &str) -> HashMap<String, Vec<u8>> {
-    let mut map = HashMap::new();
-    let mut name = [0u16; 512];
-    let mut data = vec![0u8; 65536]; // the longest possible command line
-    unsafe {
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ, &mut key).is_err() {
-            return map;
-        }
-        for i in 0.. {
-            let mut name_len = name.len() as u32;
-            let mut data_len = data.len() as u32;
-            let r = RegEnumValueW(
-                key,
-                i,
-                Some(PWSTR(name.as_mut_ptr())),
-                &mut name_len,
-                None,
-                None,
-                Some(data.as_mut_ptr()),
-                Some(&mut data_len),
-            );
-            if r == ERROR_NO_MORE_ITEMS {
-                break;
-            }
-            if r.is_ok() {
-                map.insert(
-                    String::from_utf16_lossy(&name[..name_len as usize]),
-                    data[..data_len as usize].to_vec(),
-                );
-            }
-        }
-        let _ = RegCloseKey(key);
-    }
-    map
-}
-
-fn utf16(bytes: &[u8]) -> String {
-    let wide: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&c| u16::from_le_bytes(c))
-        .collect();
-    String::from_utf16_lossy(&wide)
-        .trim_end_matches('\0')
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::core::HSTRING;
 
     #[test]
     fn startup_approved_flags_say_which_apps_are_switched_off() {
@@ -227,6 +167,24 @@ mod tests {
         ])));
         assert!(!is_enabled(Some(&[7, 0, 0, 0])));
         assert!(is_enabled(Some(&[]))); // malformed: treat as never toggled
+    }
+
+    #[test]
+    fn switch_flags_round_trip_and_record_when_an_app_was_switched_off() {
+        let now: u64 = 0x01DB_5A2B_1234_5678;
+        let off = switch_flags(false, now);
+        let on = switch_flags(true, now);
+        assert_eq!((off.len(), on.len()), (12, 12));
+        assert!(!is_enabled(Some(&off)) && is_enabled(Some(&on)));
+        assert_eq!(off[4..], now.to_le_bytes());
+
+        let key = r"Software\Rigview-test-switch";
+        set_binary(key, "App", &off).unwrap();
+        let back = values(HKEY_CURRENT_USER, key).remove("App");
+        unsafe {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(key));
+        }
+        assert_eq!(back, Some(off));
     }
 
     #[test]

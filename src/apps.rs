@@ -1,6 +1,10 @@
 //! Running apps: processes grouped by program, so 30 browser processes show as one row.
 
+mod more_tabs;
+
 use std::collections::BTreeMap;
+use std::process::Child;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -14,6 +18,8 @@ use crate::theme::{self, card};
 enum Tab {
     Running,
     Startup,
+    Installed,
+    Updates,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -36,6 +42,15 @@ pub struct AppsPage {
     tab: Tab,
     /// Read when the tab is first opened, and again on Refresh.
     startup: Option<Vec<crate::startup::Entry>>,
+    installed: Option<Vec<crate::installed::Installed>>,
+    installed_filter: String,
+    installed_sort: more_tabs::InstalledSort,
+    uninstall_confirm: Option<crate::installed::Installed>,
+    /// `None` until checked; the error says winget is missing.
+    updates: Option<Result<Vec<crate::updates::Update>, String>>,
+    checking: Option<Receiver<Result<Vec<crate::updates::Update>, String>>>,
+    /// The winget console window while it updates.
+    updating: Option<Child>,
 }
 
 impl AppsPage {
@@ -50,6 +65,13 @@ impl AppsPage {
             status: String::new(),
             tab: Tab::Running,
             startup: None,
+            installed: None,
+            installed_filter: String::new(),
+            installed_sort: more_tabs::InstalledSort::Name,
+            uninstall_confirm: None,
+            updates: None,
+            checking: None,
+            updating: None,
         })
     }
 
@@ -74,17 +96,22 @@ impl AppsPage {
             for (tab, glyph, label) in [
                 (Tab::Running, icon::LIST_BULLETS, "Running now"),
                 (Tab::Startup, icon::POWER, "Start with Windows"),
+                (Tab::Installed, icon::PACKAGE, "Installed"),
+                (Tab::Updates, icon::DOWNLOAD_SIMPLE, "Updates"),
             ] {
                 let button = egui::Button::selectable(self.tab == tab, format!("{glyph}  {label}"));
-                if ui.add(button).clicked() {
+                if ui.add(button).clicked() && self.tab != tab {
                     self.tab = tab;
+                    self.status.clear();
                 }
             }
         });
         ui.add_space(8.0);
-        if self.tab == Tab::Startup {
-            self.startup_ui(ui);
-            return;
+        match self.tab {
+            Tab::Running => {}
+            Tab::Startup => return self.startup_ui(ui),
+            Tab::Installed => return self.installed_ui(ui),
+            Tab::Updates => return self.updates_ui(ui),
         }
         card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -204,13 +231,10 @@ impl AppsPage {
             ));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                // Rigview only reads this list; switching apps on or off happens in Windows itself.
-                if theme::primary(
-                    ui,
-                    true,
-                    format!("{}  Change in Windows Settings", icon::GEAR),
-                )
-                .clicked()
+                // Apps set up for every user need admin rights, so those are left to Windows.
+                if ui
+                    .button(format!("{}  Open in Windows Settings", icon::GEAR))
+                    .clicked()
                 {
                     let _ = crate::open("ms-settings:startupapps");
                 }
@@ -221,6 +245,9 @@ impl AppsPage {
                     refresh = true;
                 }
             });
+            if !self.status.is_empty() {
+                ui.label(&self.status);
+            }
             ui.add_space(8.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 egui::Grid::new("startup")
@@ -230,10 +257,25 @@ impl AppsPage {
                     .show(ui, |ui| {
                         for e in entries.iter() {
                             ui.label(&e.name);
-                            if e.enabled {
-                                ui.label(format!("{}  On", icon::CHECK_CIRCLE));
+                            if e.switch.is_some() {
+                                let mut on = e.enabled;
+                                let label = if on { "On" } else { "Off" };
+                                if ui.checkbox(&mut on, label).changed() {
+                                    if let Err(err) = crate::startup::set_enabled(e, on) {
+                                        self.status = format!("Couldn't switch {}: {err}", e.name);
+                                    }
+                                    refresh = true;
+                                }
+                            } else if e.enabled {
+                                ui.label(format!("{}  On", icon::CHECK_CIRCLE))
+                                    .on_hover_text(
+                                        "Set up for every user: switch it in Windows Settings.",
+                                    );
                             } else {
-                                ui.weak(format!("{}  Off", icon::MINUS_CIRCLE));
+                                ui.weak(format!("{}  Off", icon::MINUS_CIRCLE))
+                                    .on_hover_text(
+                                        "Set up for every user: switch it in Windows Settings.",
+                                    );
                             }
                             if e.everyone {
                                 ui.weak("All users");

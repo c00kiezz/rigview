@@ -18,7 +18,7 @@ Rigview runs on Windows 10 and 11.
 |------|--------------|
 | **Home** | Live CPU, memory, GPU and network charts, the busiest apps, free space per drive, and GPU temperature (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running) |
 | **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
-| **Apps** | What's running grouped by app, sorted by CPU or memory, with End task; and which apps start with Windows |
+| **Apps** | What's running grouped by app, with End task; switch startup apps on and off; every installed app with its size and Uninstall; and app updates in one click |
 | **Quick actions** | One click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
 | **Settings** | Light or dark theme, start with Windows, keep running in the tray, and a notification when a drive is almost full or a CPU or GPU runs very hot |
 
@@ -30,7 +30,10 @@ Rigview runs on Windows 10 and 11.
 - [x] **v0.2:** Apps & processes: what's running, what's heavy, and which apps start with Windows
 - [x] **v0.3:** Better Storage: much faster scans with half the memory, remembers your last drive, tidy up Downloads
 - [x] **v0.4:** Settings: theme, start with Windows, tray icon, alerts
-- [ ] **v0.5:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
+- [x] **v0.5:** Apps+: installed apps with sizes and Uninstall, app updates, switch startup apps on and off
+- [ ] **v0.6:** Health: disk and battery health, 24-hour history of usage and temperatures, uptime and pending Windows updates
+- [ ] **v0.7:** Quick wins: free up space in one click, search filters (size, date, type), power mode, keep awake, global hotkey
+- [ ] **v0.8:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
 
 Windows comes first. The code keeps Windows-only parts separate so other platforms can be added.
