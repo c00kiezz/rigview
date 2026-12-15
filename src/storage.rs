@@ -9,6 +9,7 @@ use eframe::egui;
 use crate::scan::{self, Age, Filter, GB, Item, Scan, Suggestions, human, thousands};
 use crate::theme::{self, card, palette};
 use crate::tidy;
+use crate::widgets;
 use egui_phosphor::regular as icon;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -93,32 +94,28 @@ impl Storage {
         }
         self.poll(ui.ctx());
         theme::page_title(ui, "Storage");
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label("Drive or folder");
-                ui.add(egui::TextEdit::singleline(&mut self.root).desired_width(260.0));
-                if theme::primary(
-                    ui,
-                    self.scanning.is_none(),
-                    format!("{}  Scan", icon::MAGNIFYING_GLASS),
-                )
-                .clicked()
-                {
-                    self.start_scan();
-                }
-                if let Some((_, progress, _)) = &self.scanning {
-                    ui.spinner();
-                    ui.label(format!(
-                        "{} files found…",
-                        thousands(progress.load(Ordering::Relaxed))
-                    ));
-                }
-            });
-            if !self.status.is_empty() {
-                ui.weak(&self.status);
+        let hint = match &self.scanning {
+            Some((_, progress, _)) => format!(
+                "{} files found…",
+                thousands(progress.load(Ordering::Relaxed))
+            ),
+            None if !self.status.is_empty() => self.status.clone(),
+            None => {
+                "The first scan of a whole drive takes a few minutes, later ones are faster".into()
             }
+        };
+        let mut scan_now = false;
+        widgets::row(ui, icon::HARD_DRIVES, "Drive or folder", &hint, |ui| {
+            scan_now = theme::primary(ui, self.scanning.is_none(), "Scan").clicked();
+            if self.scanning.is_some() {
+                ui.spinner();
+            }
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.root).desired_width(220.0));
+            scan_now |= edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         });
+        if scan_now && self.scanning.is_none() {
+            self.start_scan();
+        }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             for (tab, glyph, name) in [
@@ -141,30 +138,19 @@ impl Storage {
         ui.add_space(8.0);
 
         if self.tab == Tab::Tidy {
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.tidy_ui(ui);
-            });
+            self.tidy_ui(ui);
             return;
         }
         let Some(scan) = self.scan.clone() else {
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.weak(
-                    "Pick a drive or folder and press Scan. The first scan of a whole drive can take a few minutes; later ones are much faster.",
-                );
-            });
+            ui.weak("Press Scan to see what takes up the space.");
             return;
         };
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            match self.tab {
-                Tab::Map => self.map_ui(ui, &scan),
-                Tab::Search => self.search_ui(ui, &scan),
-                Tab::Cleanup => self.cleanup_ui(ui, &scan),
-                Tab::Tidy => {} // drawn above; it doesn't need a scan
-            }
-        });
+        match self.tab {
+            Tab::Map => self.map_ui(ui, &scan),
+            Tab::Search => self.search_ui(ui, &scan),
+            Tab::Cleanup => self.cleanup_ui(ui, &scan),
+            Tab::Tidy => {} // drawn above; it doesn't need a scan
+        }
     }
 
     fn start_scan(&mut self) {
@@ -231,7 +217,15 @@ impl Storage {
         }
         let total = scan.dir_size(&self.current);
         let mut go = None;
-        ui.horizontal(|ui| {
+        let name = self.current.file_name().map_or_else(
+            || self.current.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        let hint = format!("{} · {}", human(total), self.current.display());
+        widgets::row(ui, icon::FOLDER_OPEN, &name, &hint, |ui| {
+            if ui.button("Open in Explorer").clicked() {
+                let _ = crate::open(&self.current.to_string_lossy());
+            }
             if ui
                 .add_enabled(
                     self.current != scan.root,
@@ -241,46 +235,43 @@ impl Storage {
             {
                 go = self.current.parent().map(Path::to_path_buf);
             }
-            if ui
-                .button(format!("{}  Open in Explorer", icon::FOLDER_OPEN))
-                .clicked()
-            {
-                let _ = crate::open(&self.current.to_string_lossy());
-            }
-            ui.strong(format!("{}  ({})", self.current.display(), human(total)));
         });
-        // Leave room for the name and size columns; the bar takes the rest.
-        let bar_w = (ui.available_width() - 480.0).clamp(160.0, 640.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("map")
-                .striped(true)
-                .num_columns(3)
-                .show(ui, |ui| {
-                    for row in &self.rows {
-                        let name = row
-                            .path
-                            .file_name()
-                            .map_or(row.path.display().to_string(), |n| {
-                                n.to_string_lossy().into()
-                            });
-                        if row.is_dir {
-                            if ui.link(format!("{}  {name}", icon::FOLDER)).clicked() {
-                                go = Some(row.path.clone());
-                            }
-                        } else {
-                            ui.label(format!("{}  {name}", icon::FILE));
-                        }
-                        ui.allocate_ui(egui::vec2(bar_w, 12.0), |ui| {
-                            theme::bar(
-                                ui,
-                                row.size as f32 / total.max(1) as f32,
-                                palette(ui.ctx()).series,
-                            )
-                        });
-                        ui.label(human(row.size));
-                        ui.end_row();
-                    }
+        ui.add_space(4.0);
+        let bar_w = (ui.available_width() * 0.35).clamp(120.0, 480.0);
+        list(ui, self.rows.len(), |ui, i| {
+            let row = &self.rows[i];
+            let name = row
+                .path
+                .file_name()
+                .map_or(row.path.display().to_string(), |n| {
+                    n.to_string_lossy().into()
                 });
+            let sense = if row.is_dir {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            };
+            let r = line(ui, sense, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_sized([72.0, LINE], plain(human(row.size)));
+                    ui.allocate_ui(egui::vec2(bar_w, 8.0), |ui| {
+                        theme::bar(
+                            ui,
+                            row.size as f32 / total.max(1) as f32,
+                            palette(ui.ctx()).accent,
+                        )
+                    });
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let glyph = if row.is_dir { icon::FOLDER } else { icon::FILE };
+                        ui.add(plain(glyph));
+                        ui.add(plain(name).truncate());
+                    });
+                });
+            });
+            if r.clicked() {
+                go = Some(row.path.clone());
+            }
         });
         if let Some(path) = go {
             self.current = path;
@@ -331,53 +322,54 @@ impl Storage {
             "{} files indexed. Showing up to 200 matches; with only filters set, the biggest first. Rescan to pick up new files.",
             thousands(scan.files.len())
         ));
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("results")
-                .striped(true)
-                .num_columns(4)
-                .show(ui, |ui| {
-                    for (path, size) in &self.results {
-                        ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                        ui.label(human(*size));
-                        if ui
-                            .small_button(format!("{}  Show", icon::FOLDER_OPEN))
-                            .clicked()
-                        {
-                            crate::show_in_folder(path);
-                        }
+        ui.add_space(4.0);
+        list(ui, self.results.len(), |ui, i| {
+            let (path, size) = &self.results[i];
+            line(ui, egui::Sense::hover(), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button(format!("{}  Show", icon::FOLDER_OPEN))
+                        .clicked()
+                    {
+                        crate::show_in_folder(path);
+                    }
+                    ui.add_sized([72.0, LINE], plain(human(*size)));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(plain(
+                            path.file_name().unwrap_or_default().to_string_lossy(),
+                        ));
                         // Folder last and cut short, so long paths can't push the button out of view.
                         let folder = path.parent().unwrap_or(path).display().to_string();
-                        ui.add(egui::Label::new(egui::RichText::new(&folder).weak()).truncate())
+                        ui.add(plain(egui::RichText::new(&folder).weak()).truncate())
                             .on_hover_text(folder);
-                        ui.end_row();
-                    }
+                    });
                 });
+            });
         });
     }
 
     fn cleanup_ui(&mut self, ui: &mut egui::Ui, scan: &Arc<Scan>) {
-        ui.horizontal(|ui| {
-            if theme::primary(
-                ui,
-                self.suggesting.is_none(),
-                format!("{}  Find suggestions", icon::BROOM),
-            )
-            .clicked()
-            {
-                let scan = scan.clone();
-                let downloads = downloads_dir();
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(scan.suggest(&downloads, SystemTime::now()));
-                });
-                self.suggesting = Some(rx);
-            }
+        let hint = if self.suggesting.is_some() {
+            "Checking files… finding duplicates takes a while on big drives"
+        } else {
+            "System and app folders are never suggested"
+        };
+        let mut find = false;
+        widgets::row(ui, icon::BROOM, "Find files you may not need", hint, |ui| {
+            find = theme::primary(ui, self.suggesting.is_none(), "Find").clicked();
             if self.suggesting.is_some() {
                 ui.spinner();
-                ui.label("Checking files… finding duplicates takes a while on big drives.");
             }
         });
-        ui.weak("System and app folders are never suggested. Everything you remove goes to the Recycle Bin.");
+        if find {
+            let scan = scan.clone();
+            let downloads = downloads_dir();
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(scan.suggest(&downloads, SystemTime::now()));
+            });
+            self.suggesting = Some(rx);
+        }
 
         let Some(s) = &mut self.suggestions else {
             return;
@@ -398,25 +390,23 @@ impl Storage {
         let selected_size: u64 = selected.iter().map(|(_, size)| size).sum();
         let every_copy_picked = s.duplicates.iter().any(|g| g.iter().all(|i| i.selected));
 
-        ui.horizontal(|ui| {
-            let ok = !selected.is_empty() && !every_copy_picked;
-            let label = format!(
-                "{}  Move {} selected to Recycle Bin ({})",
-                icon::TRASH,
-                selected.len(),
-                human(selected_size)
-            );
-            if theme::danger(ui, ok, label).clicked() {
-                self.confirm = true;
-            }
-            if every_copy_picked {
-                ui.label(format!(
-                    "{}  Keep at least one copy of each duplicate.",
-                    icon::WARNING
-                ));
-            }
-        });
-        ui.separator();
+        let hint = if every_copy_picked {
+            "Keep at least one copy of each duplicate".to_string()
+        } else {
+            format!("{} · you can restore them from there", human(selected_size))
+        };
+        widgets::row(
+            ui,
+            icon::TRASH,
+            &format!("Move {} selected to the Recycle Bin", selected.len()),
+            &hint,
+            |ui| {
+                let ok = !selected.is_empty() && !every_copy_picked;
+                if theme::danger(ui, ok, "Move").clicked() {
+                    self.confirm = true;
+                }
+            },
+        );
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             section(
@@ -425,21 +415,26 @@ impl Storage {
                 &mut s.installers,
             );
             section(ui, "Big files not changed in over a year", &mut s.big_old);
-            ui.strong(format!("Duplicate files ({} groups)", s.duplicates.len()));
-            if s.duplicates.is_empty() {
-                ui.weak("Nothing found.");
-            }
-            for group in &mut s.duplicates {
-                ui.label(format!(
-                    "{} copies of a {} file:",
-                    group.len(),
-                    human(group[0].size)
-                ));
-                for item in group.iter_mut() {
-                    item_row(ui, item);
-                }
-                ui.add_space(6.0);
-            }
+            widgets::group(
+                ui,
+                &format!("Duplicate files ({} groups)", s.duplicates.len()),
+                |ui| {
+                    if s.duplicates.is_empty() {
+                        ui.weak("Nothing found.");
+                    }
+                    for group in &mut s.duplicates {
+                        ui.weak(format!(
+                            "{} copies of a {} file:",
+                            group.len(),
+                            human(group[0].size)
+                        ));
+                        for item in group.iter_mut() {
+                            item_row(ui, item);
+                        }
+                        ui.add_space(8.0);
+                    }
+                },
+            );
         });
 
         if self.confirm {
@@ -495,58 +490,62 @@ impl Storage {
         let plan = self.tidy_plan.get_or_insert_with(|| {
             tidy::plan(&downloads, &tidy::loose_files(&downloads), |p| p.exists())
         });
-        ui.label(
-            "Sorts the loose files in your Downloads folder into Images, Videos, Music, Documents, \
-             Archives and Installers folders inside it. Files are only moved, never deleted, \
-             and you can undo it.",
-        );
-        ui.add_space(8.0);
         let mut refresh = false;
-        ui.horizontal(|ui| {
-            if theme::primary(ui, !plan.is_empty(), format!("{}  Move {} files", icon::FOLDERS, plan.len()))
-                .clicked()
-            {
-                self.tidy_confirm = true;
-            }
-            if ui.button(format!("{}  Refresh", icon::ARROW_CLOCKWISE)).clicked() {
-                refresh = true;
-            }
-            if !self.tidy_done.is_empty()
-                && ui.button(format!("{}  Undo", icon::ARROW_COUNTER_CLOCKWISE)).clicked()
-            {
-                let failed = tidy::undo(&self.tidy_done);
-                self.tidy_status = if failed == 0 {
-                    format!("Put {} files back.", self.tidy_done.len())
-                } else {
-                    format!("Put files back, but {failed} couldn't be moved (open in another app, or replaced).")
-                };
-                self.tidy_done.clear();
-                refresh = true;
-            }
-        });
-        if !self.tidy_status.is_empty() {
-            ui.label(&self.tidy_status);
-        }
-        ui.add_space(8.0);
+        let hint = if self.tidy_status.is_empty() {
+            "Into Images, Videos, Music, Documents, Archives and Installers. Moved, never deleted"
+                .to_string()
+        } else {
+            self.tidy_status.clone()
+        };
+        widgets::row(
+            ui,
+            icon::FOLDERS,
+            &format!("Sort {} loose files in Downloads", plan.len()),
+            &hint,
+            |ui| {
+                if theme::primary(ui, !plan.is_empty(), "Sort").clicked() {
+                    self.tidy_confirm = true;
+                }
+                if ui
+                    .button(icon::ARROW_CLOCKWISE)
+                    .on_hover_text("Look again")
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if !self.tidy_done.is_empty() && ui.button("Undo").clicked() {
+                    let failed = tidy::undo(&self.tidy_done);
+                    self.tidy_status = if failed == 0 {
+                        format!("Put {} files back.", self.tidy_done.len())
+                    } else {
+                        format!(
+                            "Put files back, but {failed} couldn't be moved (open in another app, or replaced)."
+                        )
+                    };
+                    self.tidy_done.clear();
+                    refresh = true;
+                }
+            },
+        );
+        ui.add_space(4.0);
         if plan.is_empty() {
             ui.weak("Nothing to sort: no loose files of a known type in Downloads.");
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("tidy")
-                .striped(true)
-                .num_columns(2)
-                .show(ui, |ui| {
-                    for (from, to) in plan.iter() {
-                        ui.label(from.file_name().unwrap_or_default().to_string_lossy());
-                        let folder = to.parent().and_then(|p| p.file_name()).unwrap_or_default();
-                        ui.weak(format!(
-                            "{}  {}",
-                            icon::ARROW_RIGHT,
-                            folder.to_string_lossy()
-                        ));
-                        ui.end_row();
-                    }
-                });
+        list(ui, plan.len(), |ui, i| {
+            let (from, to) = &plan[i];
+            line(ui, egui::Sense::hover(), |ui| {
+                ui.add(plain(icon::FILE));
+                ui.add(plain(from.file_name().unwrap_or_default().to_string_lossy()).truncate());
+                let folder = to.parent().and_then(|p| p.file_name()).unwrap_or_default();
+                ui.add(plain(
+                    egui::RichText::new(format!(
+                        "{}  {}",
+                        icon::ARROW_RIGHT,
+                        folder.to_string_lossy()
+                    ))
+                    .weak(),
+                ));
+            });
         });
 
         if self.tidy_confirm {
@@ -604,25 +603,73 @@ fn list_dir(dir: &Path, scan: &Scan) -> Vec<Row> {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, items: &mut [Item]) {
-    ui.strong(format!("{title} ({})", items.len()));
-    if items.is_empty() {
-        ui.weak("Nothing found.");
-    }
-    for item in items {
-        item_row(ui, item);
-    }
-    ui.add_space(12.0);
+    widgets::group(ui, &format!("{title} ({})", items.len()), |ui| {
+        if items.is_empty() {
+            ui.weak("Nothing found.");
+        }
+        for item in items {
+            item_row(ui, item);
+        }
+    });
 }
 
 fn item_row(ui: &mut egui::Ui, item: &mut Item) {
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut item.selected, item.path.display().to_string());
-        ui.weak(human(item.size));
-        if ui
-            .small_button(format!("{}  Show", icon::FOLDER_OPEN))
-            .clicked()
-        {
-            crate::show_in_folder(&item.path);
-        }
+    line(ui, egui::Sense::hover(), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .small_button(format!("{}  Show", icon::FOLDER_OPEN))
+                .clicked()
+            {
+                crate::show_in_folder(&item.path);
+            }
+            ui.add_sized([72.0, LINE], plain(human(item.size)));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.checkbox(&mut item.selected, "");
+                ui.add(plain(item.path.display().to_string()).truncate());
+            });
+        });
     });
+}
+
+/// Height of one line in a list.
+const LINE: f32 = 32.0;
+
+/// A label that lets clicks through to the line under it.
+fn plain(text: impl Into<egui::WidgetText>) -> egui::Label {
+    egui::Label::new(text).selectable(false)
+}
+
+/// A card with a scrolling list of `n` lines, drawing only the ones in view.
+fn list(ui: &mut egui::Ui, n: usize, mut add: impl FnMut(&mut egui::Ui, usize)) {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show_rows(ui, LINE, n, |ui, range| {
+                for i in range {
+                    add(ui, i);
+                }
+            });
+    });
+}
+
+/// One line of a list: the full width, washed on hover. `sense` click makes it open something.
+fn line(ui: &mut egui::Ui, sense: egui::Sense, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), LINE), sense);
+    if ui.rect_contains_pointer(rect) {
+        ui.painter()
+            .rect_filled(rect, 4.0, palette(ui.ctx()).raised);
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut child);
+    if sense.senses_click() {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        r
+    }
 }
