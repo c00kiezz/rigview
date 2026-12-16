@@ -191,11 +191,13 @@ impl AppsPage {
                 columns(
                     ui,
                     |ui| {
-                        if can_end(&app.name) {
+                        // By process id too: a downloaded copy keeps its long file name.
+                        let this_app = app.pids.contains(&std::process::id());
+                        if can_end(&app.name) && !this_app {
                             if ui.small_button("End task").clicked() {
                                 end_app = Some(app.clone());
                             }
-                        } else if app.name == "rigview" {
+                        } else if this_app || app.name == "rigview" {
                             ui.add(plain(egui::RichText::new("This app").weak()));
                         } else {
                             ui.add(plain(egui::RichText::new("Windows").weak()))
@@ -231,9 +233,13 @@ impl AppsPage {
                         ui.add(plain(&app.label).truncate())
                             .on_hover_text(format!("{}.exe", app.name));
                         if app.pids.len() > 1 {
-                            ui.add(plain(
-                                egui::RichText::new(format!("{} processes", app.pids.len())).weak(),
-                            ));
+                            ui.add(
+                                plain(
+                                    egui::RichText::new(format!("{} processes", app.pids.len()))
+                                        .weak(),
+                                )
+                                .truncate(),
+                            );
                         }
                     },
                 );
