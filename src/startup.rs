@@ -224,7 +224,7 @@ fn expand(s: &str) -> String {
 
 /// Strings from a program file's version details (what Explorer shows under Properties > Details);
 /// empty where the file has none.
-fn version_strings<const N: usize>(exe: &str, keys: [&str; N]) -> [String; N] {
+pub fn version_strings<const N: usize>(exe: &str, keys: [&str; N]) -> [String; N] {
     use windows::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
     };
