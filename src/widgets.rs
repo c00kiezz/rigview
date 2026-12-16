@@ -262,6 +262,36 @@ pub fn table(
     });
 }
 
+/// A fixed-width cell on a list line, its content against the right edge, so columns line up.
+pub fn cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, LINE),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            add(ui);
+        },
+    );
+}
+
+/// A column name in a table header. Clicking it sorts by that column; an arrow marks the
+/// column in use (`up` for A to Z, down for biggest or newest first).
+pub fn column(ui: &mut egui::Ui, text: &str, active: bool, up: bool, tip: &str) -> bool {
+    let arrow = if up {
+        egui_phosphor::regular::CARET_UP
+    } else {
+        egui_phosphor::regular::CARET_DOWN
+    };
+    let text = if active {
+        RichText::new(format!("{text} {arrow}")).strong()
+    } else {
+        RichText::new(text).weak()
+    };
+    ui.add(egui::Button::new(text).frame(false))
+        .on_hover_text(tip)
+        .clicked()
+}
+
 /// One line of a list: the full width, washed on hover. `sense` click makes it open something.
 pub fn line(
     ui: &mut egui::Ui,

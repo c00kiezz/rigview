@@ -97,27 +97,24 @@ impl TweaksPage {
                 }
             });
             ui.add_space(8.0);
-            ui.label(match self.tab {
-                Tab::Simple => "Each switch changes a few Windows settings. Switch it off again to put back Windows' defaults.",
-                Tab::Advanced => "In-depth tweaks to make this PC faster. Each one says what it speeds up, what you give up and how likely it is to cause trouble. Switch it off again to put back Windows' default.",
+            // A message replaces the intro, so there's no empty strip kept for one.
+            ui.horizontal_wrapped(|ui| {
+                if self.status.is_empty() {
+                    ui.weak(match self.tab {
+                        Tab::Simple => "Each switch changes a few Windows settings. Switch it off again to put back Windows' defaults.",
+                        Tab::Advanced => "In-depth tweaks to make this PC faster. Each one says what it speeds up, what you give up and how likely it is to cause trouble. Switch it off again to put back Windows' default.",
+                    });
+                } else {
+                    ui.label(&self.status);
+                }
+                if self.explorer_pending
+                    && ui.button(format!("{}  Restart Explorer now", icon::ARROW_CLOCKWISE)).clicked()
+                {
+                    self.explorer_pending = false;
+                    self.status = "Restarting Explorer: the taskbar disappears for a moment.".into();
+                    std::thread::spawn(system::restart_explorer);
+                }
             });
-            // Always takes the same room, so the switches don't move when a message appears.
-            {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.set_min_height(32.0);
-                    if !self.status.is_empty() {
-                        ui.label(&self.status);
-                    }
-                    if self.explorer_pending
-                        && ui.button(format!("{}  Restart Explorer now", icon::ARROW_CLOCKWISE)).clicked()
-                    {
-                        self.explorer_pending = false;
-                        self.status = "Restarting Explorer: the taskbar disappears for a moment.".into();
-                        std::thread::spawn(system::restart_explorer);
-                    }
-                });
-            }
             if self.tab == Tab::Advanced {
                 self.advanced_tools(ui);
             }

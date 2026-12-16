@@ -143,21 +143,7 @@ impl AppsPage {
         let header = |ui: &mut egui::Ui| {
             // Click a column's name to sort by it; the arrow marks the one in use.
             let head = |ui: &mut egui::Ui, by: Sort, text: &str, tip: &str| {
-                let arrow = if by == Sort::Name {
-                    icon::CARET_UP
-                } else {
-                    icon::CARET_DOWN
-                };
-                let text = if current == by {
-                    egui::RichText::new(format!("{text} {arrow}")).strong()
-                } else {
-                    egui::RichText::new(text).weak()
-                };
-                if ui
-                    .add(egui::Button::new(text).frame(false))
-                    .on_hover_text(tip)
-                    .clicked()
-                {
+                if widgets::column(ui, text, current == by, by == Sort::Name, tip) {
                     picked.set(Some(by));
                 }
             };
@@ -331,7 +317,7 @@ impl AppsPage {
                             .on_hover_text("Set up for every user: switch it in Windows Settings.");
                     }
                     ui.add_space(12.0);
-                    let who = if e.everyone { "All users" } else { "You" };
+                    let who = if e.everyone { "Everyone" } else { "You" };
                     ui.add_sized([72.0, LINE], plain(egui::RichText::new(who).weak()));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(plain(&e.label).truncate());
@@ -361,33 +347,19 @@ fn columns(
 ) {
     const GAP: f32 = 16.0;
     let name_w = (ui.available_width() * 0.3).clamp(160.0, 320.0);
-    let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(w, LINE),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.set_min_width(w);
-                add(ui);
-            },
-        );
-    };
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = GAP;
-        let mut end = Some(end);
-        cell(ui, 88.0, &mut |ui| (end.take().unwrap())(ui));
-        let mut memory = Some(memory);
-        cell(ui, 72.0, &mut |ui| (memory.take().unwrap())(ui));
+        widgets::cell(ui, 88.0, end);
+        widgets::cell(ui, 72.0, memory);
         let bar_w = ui.available_width() - name_w - 72.0 - 2.0 * GAP;
-        let mut bar = Some(bar);
         if bar_w >= 48.0 {
             ui.allocate_ui_with_layout(
                 egui::vec2(bar_w, LINE),
                 egui::Layout::left_to_right(egui::Align::Center),
-                |ui| (bar.take().unwrap())(ui),
+                bar,
             );
         }
-        let mut cpu = Some(cpu);
-        cell(ui, 72.0, &mut |ui| (cpu.take().unwrap())(ui));
+        widgets::cell(ui, 72.0, cpu);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             name(ui)
