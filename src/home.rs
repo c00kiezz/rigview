@@ -180,7 +180,7 @@ impl Home {
                 title: "Network",
                 value: self.down as f32,
                 detail: format!(
-                    "{} down   {} {}/s up",
+                    "{} download    {} {}/s upload",
                     icon::ARROW_DOWN,
                     icon::ARROW_UP,
                     human(self.up)
@@ -209,7 +209,7 @@ impl Home {
                     let (total, free) = (d.total_space(), d.available_space());
                     let used = 1.0 - free as f32 / total.max(1) as f32;
                     ui.horizontal(|ui| {
-                        ui.strong(format!("{}  {}", mount(d), d.name().to_string_lossy()));
+                        ui.strong(drive_name(&d.name().to_string_lossy(), &mount(d)));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.weak(format!("{} free of {}", human(free), human(total)));
                         });
@@ -263,6 +263,18 @@ fn mount(d: &sysinfo::Disk) -> String {
         .to_string_lossy()
         .trim_end_matches('\\')
         .to_string()
+}
+
+/// A drive as File Explorer names it: "Games (D:)", or "Local Disk (C:)" without a label.
+fn drive_name(label: &str, mount: &str) -> String {
+    let label = label.trim();
+    if label.contains(mount) {
+        label.to_string()
+    } else if label.is_empty() {
+        format!("Local Disk ({mount})")
+    } else {
+        format!("{label} ({mount})")
+    }
 }
 
 fn pct(v: f32) -> (String, String) {
@@ -516,6 +528,14 @@ fn sparkline(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn drives_are_named_like_file_explorer_names_them() {
+        use super::drive_name;
+        assert_eq!(drive_name("", "C:"), "Local Disk (C:)");
+        assert_eq!(drive_name("Nedzes", "F:"), "Nedzes (F:)");
+        assert_eq!(drive_name("Local Disk (D:)", "D:"), "Local Disk (D:)");
+    }
+
     use super::*;
 
     const GB: u64 = 1 << 30;

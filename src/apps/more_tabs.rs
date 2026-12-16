@@ -11,13 +11,50 @@ use crate::installed;
 use crate::scan::human;
 use crate::theme;
 use crate::updates;
-use crate::widgets::{self, LINE, line, list, plain};
+use crate::widgets::{self, line, list, plain};
 
 #[derive(PartialEq, Clone, Copy)]
 pub(super) enum InstalledSort {
     Name,
     Size,
     Date,
+}
+
+/// One Installed line or its header: name | size | installed | for | uninstall.
+fn installed_columns(
+    ui: &mut egui::Ui,
+    end: impl FnOnce(&mut egui::Ui),
+    who: impl FnOnce(&mut egui::Ui),
+    date: impl FnOnce(&mut egui::Ui),
+    size: impl FnOnce(&mut egui::Ui),
+    name: impl FnOnce(&mut egui::Ui),
+) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        widgets::cell(ui, 88.0, end);
+        widgets::cell(ui, 72.0, who);
+        widgets::cell(ui, 96.0, date);
+        widgets::cell(ui, 72.0, size);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            name(ui)
+        });
+    });
+}
+
+/// "2024-12-24" as "24 Dec 2024"; anything else as it is.
+fn nice_date(iso: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = iso.splitn(3, '-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return iso.to_string();
+    };
+    match (m.parse::<usize>(), d.parse::<u32>()) {
+        (Ok(m @ 1..=12), Ok(d)) => format!("{d} {} {y}", MONTHS[m - 1]),
+        _ => iso.to_string(),
+    }
 }
 
 impl AppsPage {
@@ -51,20 +88,6 @@ impl AppsPage {
                 {
                     refresh = true;
                 }
-                for (sort, label) in [
-                    (InstalledSort::Date, "Date"),
-                    (InstalledSort::Size, "Size"),
-                    (InstalledSort::Name, "Name"),
-                ] {
-                    if ui
-                        .add(egui::Button::selectable(self.installed_sort == sort, label))
-                        .clicked()
-                    {
-                        self.installed_sort = sort;
-                    }
-                }
-                ui.weak("Sort by");
-                ui.add_space(8.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.installed_filter)
                         .hint_text("Filter by name or publisher")
@@ -81,34 +104,85 @@ impl AppsPage {
                     || a.publisher.to_lowercase().contains(&filter)
             })
             .collect();
-        list(ui, shown.len(), |ui, i| {
+        let current = self.installed_sort;
+        let picked = std::cell::Cell::new(None);
+        let header = |ui: &mut egui::Ui| {
+            let head = |ui: &mut egui::Ui, by: InstalledSort, text: &str, tip: &str| {
+                if widgets::column(ui, text, current == by, by == InstalledSort::Name, tip) {
+                    picked.set(Some(by));
+                }
+            };
+            installed_columns(
+                ui,
+                |_| {},
+                |ui| {
+                    ui.add(plain(egui::RichText::new("For").weak()));
+                },
+                |ui| {
+                    head(
+                        ui,
+                        InstalledSort::Date,
+                        "Installed",
+                        "Sort by date, newest first",
+                    )
+                },
+                |ui| {
+                    head(
+                        ui,
+                        InstalledSort::Size,
+                        "Size",
+                        "Sort by size, biggest first",
+                    )
+                },
+                |ui| head(ui, InstalledSort::Name, "Name", "Sort by name"),
+            );
+        };
+        let mut uninstall = None;
+        widgets::table(ui, Some(header), shown.len(), |ui, i| {
             let app = shown[i];
+            let weak = |t: &str| plain(egui::RichText::new(t).weak());
             line(ui, egui::Sense::hover(), |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Uninstall").clicked() {
-                        self.uninstall_confirm = Some(app.clone());
-                    }
-                    let weak = |t: &str| plain(egui::RichText::new(t).weak());
-                    ui.add_sized(
-                        [72.0, LINE],
-                        weak(if app.everyone { "All users" } else { "You" }),
-                    );
-                    ui.add_sized([88.0, LINE], weak(app.installed.as_deref().unwrap_or("–")));
-                    match app.size {
-                        Some(size) => ui.add_sized([72.0, LINE], plain(human(size))),
-                        None => ui
-                            .add_sized([72.0, LINE], weak("–"))
-                            .on_hover_text("This app doesn't report its size."),
-                    };
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(plain(&app.name)).on_hover_text(&app.name);
+                installed_columns(
+                    ui,
+                    |ui| {
+                        if ui.small_button("Uninstall").clicked() {
+                            uninstall = Some(app.clone());
+                        }
+                    },
+                    |ui| {
+                        ui.add(weak(if app.everyone { "Everyone" } else { "You" }));
+                    },
+                    |ui| {
+                        ui.add(weak(
+                            &app.installed.as_deref().map_or("–".into(), nice_date),
+                        ));
+                    },
+                    |ui| match app.size {
+                        Some(size) => {
+                            ui.add(plain(human(size)));
+                        }
+                        None => {
+                            ui.add(weak("–"))
+                                .on_hover_text("This app doesn't report its size.");
+                        }
+                    },
+                    |ui| {
+                        ui.add(plain(&app.name).truncate());
                         ui.add_space(8.0);
-                        let detail = format!("{} {}", app.publisher, app.version);
-                        ui.add(weak(detail.trim()).truncate());
-                    });
-                });
+                        let r = ui.add(weak(&app.publisher).truncate());
+                        if !app.version.is_empty() {
+                            r.on_hover_text(format!("Version {}", app.version));
+                        }
+                    },
+                );
             });
         });
+        if let Some(by) = picked.get() {
+            self.installed_sort = by;
+        }
+        if uninstall.is_some() {
+            self.uninstall_confirm = uninstall;
+        }
         if refresh {
             self.installed = None;
             self.status.clear();
@@ -257,5 +331,16 @@ impl AppsPage {
                 Err(e) => self.status = format!("Couldn't start winget: {e}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn install_dates_read_like_a_person_writes_them() {
+        assert_eq!(super::nice_date("2026-12-02"), "2 Dec 2026");
+        assert_eq!(super::nice_date("2024-01-31"), "31 Jan 2024");
+        assert_eq!(super::nice_date("2024-13-01"), "2024-13-01");
+        assert_eq!(super::nice_date("yesterday"), "yesterday");
     }
 }

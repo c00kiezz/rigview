@@ -233,7 +233,11 @@ impl Storage {
             || self.current.display().to_string(),
             |n| n.to_string_lossy().into(),
         );
-        let hint = format!("{} · {}", human(total), self.current.display());
+        let items = match self.rows.len() {
+            1 => "1 item".to_string(),
+            n => format!("{} items", thousands(n)),
+        };
+        let hint = format!("{} · {items}", human(total));
         widgets::row(ui, icon::FOLDER_OPEN, &name, &hint, |ui| {
             if ui.button("Open in Explorer").clicked() {
                 let _ = crate::open(&self.current.to_string_lossy());
@@ -249,7 +253,8 @@ impl Storage {
             }
         });
         ui.add_space(4.0);
-        let bar_w = (ui.available_width() * 0.35).clamp(120.0, 480.0);
+        // Names get a column, and the bar takes the rest, so there's no gap in the middle.
+        let name_w = (ui.available_width() * 0.3).clamp(160.0, 360.0);
         list(ui, self.rows.len(), |ui, i| {
             let row = &self.rows[i];
             let name = row
@@ -266,13 +271,17 @@ impl Storage {
             let r = line(ui, sense, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_sized([72.0, LINE], plain(human(row.size)));
-                    ui.allocate_ui(egui::vec2(bar_w, 8.0), |ui| {
-                        theme::bar(
-                            ui,
-                            row.size as f32 / total.max(1) as f32,
-                            palette(ui.ctx()).accent,
+                    let share = row.size as f32 / total.max(1) as f32;
+                    let bar_w = ui.available_width() - name_w - 24.0;
+                    if bar_w >= 48.0 {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(bar_w, LINE),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| theme::bar(ui, share, palette(ui.ctx()).accent),
                         )
-                    });
+                        .response
+                        .on_hover_text(format!("{:.0}% of this folder", share * 100.0));
+                    }
                     ui.add_space(12.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let glyph = if row.is_dir { icon::FOLDER } else { icon::FILE };
@@ -331,10 +340,32 @@ impl Storage {
             self.results_for = Some(key);
         }
         ui.weak(format!(
-            "{} files indexed. Showing up to 200 matches; with only filters set, the biggest first. Rescan to pick up new files.",
+            "Searching {} files from the last scan. Scan again to include new ones.",
             thousands(scan.files.len())
         ));
         ui.add_space(4.0);
+        if self.results.is_empty() {
+            let searching = !self.query.trim().is_empty() || self.filter != Filter::default();
+            let text = if searching {
+                "No files match. Try fewer letters or another filter."
+            } else {
+                "Type part of a file name, or pick a size, date or type to see the biggest files."
+            };
+            theme::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(icon::MAGNIFYING_GLASS)
+                            .size(24.0)
+                            .weak(),
+                    );
+                    ui.weak(text);
+                });
+                ui.add_space(24.0);
+            });
+            return;
+        }
         list(ui, self.results.len(), |ui, i| {
             let (path, size) = &self.results[i];
             line(ui, egui::Sense::hover(), |ui| {
