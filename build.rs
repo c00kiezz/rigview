@@ -12,6 +12,9 @@ fn main() {
     std::fs::write(&ico, ico_file(&[256, 48, 32, 16])).unwrap();
     winresource::WindowsResource::new()
         .set_icon(ico.to_str().unwrap())
+        // What Task Manager and Rigview's own Apps page call it.
+        .set("FileDescription", "Rigview")
+        .set("ProductName", "Rigview")
         .compile()
         .unwrap();
 }

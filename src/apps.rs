@@ -82,6 +82,7 @@ impl AppsPage {
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
             self.sys.refresh_processes(ProcessesToUpdate::All, true);
+            self.sys.refresh_memory();
             self.apps = from_system(&self.sys);
             self.last = Some(Instant::now());
         }
@@ -89,7 +90,7 @@ impl AppsPage {
         match self.sort {
             Sort::Cpu => self.apps.sort_by(|a, b| b.cpu.total_cmp(&a.cpu)),
             Sort::Memory => self.apps.sort_by_key(|a| std::cmp::Reverse(a.memory)),
-            Sort::Name => self.apps.sort_by(|a, b| a.name.cmp(&b.name)),
+            Sort::Name => self.apps.sort_by_key(|a| a.label.to_lowercase()),
         }
 
         theme::page_title(ui, "Apps");
@@ -116,7 +117,10 @@ impl AppsPage {
         }
         let filter = self.filter.trim().to_lowercase();
         let shown: Vec<usize> = (0..self.apps.len())
-            .filter(|&i| self.apps[i].name.contains(&filter))
+            .filter(|&i| {
+                let a = &self.apps[i];
+                a.name.contains(&filter) || a.label.to_lowercase().contains(&filter)
+            })
             .collect();
         let hint = if self.status.is_empty() {
             "Grouped by program and updated every 2 seconds".to_string()
@@ -125,20 +129,6 @@ impl AppsPage {
         };
         let title = format!("{} apps running", self.apps.len());
         widgets::row(ui, icon::LIST_BULLETS, &title, &hint, |ui| {
-            for (sort, label) in [
-                (Sort::Memory, "Memory"),
-                (Sort::Cpu, "CPU"),
-                (Sort::Name, "Name"),
-            ] {
-                if ui
-                    .add(egui::Button::selectable(self.sort == sort, label))
-                    .clicked()
-                {
-                    self.sort = sort;
-                }
-            }
-            ui.weak("Sort by");
-            ui.add_space(8.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .hint_text("Filter by name")
@@ -146,50 +136,124 @@ impl AppsPage {
             );
         });
         ui.add_space(4.0);
-        list(ui, shown.len(), |ui, i| {
+        let total = self.sys.total_memory();
+        let accent = theme::palette(ui.ctx()).accent;
+        let current = self.sort;
+        let picked = std::cell::Cell::new(None);
+        let header = |ui: &mut egui::Ui| {
+            // Click a column's name to sort by it; the arrow marks the one in use.
+            let head = |ui: &mut egui::Ui, by: Sort, text: &str, tip: &str| {
+                let arrow = if by == Sort::Name {
+                    icon::CARET_UP
+                } else {
+                    icon::CARET_DOWN
+                };
+                let text = if current == by {
+                    egui::RichText::new(format!("{text} {arrow}")).strong()
+                } else {
+                    egui::RichText::new(text).weak()
+                };
+                if ui
+                    .add(egui::Button::new(text).frame(false))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    picked.set(Some(by));
+                }
+            };
+            columns(
+                ui,
+                |_| {},
+                |ui| {
+                    head(
+                        ui,
+                        Sort::Memory,
+                        "Memory",
+                        "Memory in use. The bar is its share of your PC's memory.",
+                    )
+                },
+                |_| {},
+                |ui| {
+                    head(
+                        ui,
+                        Sort::Cpu,
+                        "Processor",
+                        "Share of your processor (CPU) in use right now",
+                    )
+                },
+                |ui| head(ui, Sort::Name, "Name", "Sort by name"),
+            );
+        };
+        let mut end_app = None;
+        widgets::table(ui, Some(header), shown.len(), |ui, i| {
             let app = &self.apps[shown[i]];
             line(ui, egui::Sense::hover(), |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // A fixed-width slot, so the columns line up whatever is in it.
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(96.0, LINE),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(96.0);
-                            if can_end(&app.name) {
-                                if ui.small_button("End task").clicked() {
-                                    self.confirm = Some(app.clone());
-                                }
-                            } else if app.name == "rigview" {
-                                ui.add(plain(egui::RichText::new("This app").weak()));
-                            } else {
-                                ui.add(plain(egui::RichText::new("Windows").weak()))
-                                    .on_hover_text("Part of Windows, so it can't be ended here.");
+                columns(
+                    ui,
+                    |ui| {
+                        // By process id too: a downloaded copy keeps its long file name.
+                        let this_app = app.pids.contains(&std::process::id());
+                        if can_end(&app.name) && !this_app {
+                            if ui.small_button("End task").clicked() {
+                                end_app = Some(app.clone());
                             }
-                        },
-                    );
-                    if app.memory == 0 {
-                        // Windows hides other accounts' processes from apps without admin rights.
-                        ui.add_sized([80.0, LINE], plain(egui::RichText::new("–").weak()))
-                            .on_hover_text("Needs admin rights to read.");
-                    } else {
-                        ui.add_sized([80.0, LINE], plain(human(app.memory)));
-                    }
-                    ui.add_sized([64.0, LINE], plain(format!("{:.1}%", app.cpu)));
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(plain(&app.name).truncate());
-                        if app.pids.len() > 1 {
-                            ui.add(plain(
-                                egui::RichText::new(format!("{} processes", app.pids.len())).weak(),
+                        } else if this_app || app.name == "rigview" {
+                            ui.add(plain(egui::RichText::new("This app").weak()));
+                        } else {
+                            ui.add(plain(egui::RichText::new("Windows").weak()))
+                                .on_hover_text("Part of Windows, so it can't be ended here.");
+                        }
+                    },
+                    |ui| {
+                        if app.memory == 0 {
+                            // Windows hides other accounts' processes from apps without admin rights.
+                            ui.add(plain(egui::RichText::new("–").weak()))
+                                .on_hover_text("Needs admin rights to read.");
+                        } else {
+                            ui.add(plain(human(app.memory)));
+                        }
+                    },
+                    |ui| {
+                        let share = app.memory as f32 / total.max(1) as f32;
+                        let shown =
+                            widgets::tween(ui, egui::Id::unique(("app-memory", &app.name)), share);
+                        theme::bar(ui, shown, accent);
+                        if app.memory > 0 {
+                            ui.response().on_hover_text(format!(
+                                "{:.0}% of your {} memory",
+                                share * 100.0,
+                                human(total)
                             ));
                         }
-                    });
-                });
+                    },
+                    |ui| {
+                        ui.add(plain(format!("{:.1}%", app.cpu)));
+                    },
+                    |ui| {
+                        ui.add(plain(&app.label).truncate())
+                            .on_hover_text(format!("{}.exe", app.name));
+                        if app.pids.len() > 1 {
+                            ui.add(
+                                plain(
+                                    egui::RichText::new(format!("{} processes", app.pids.len()))
+                                        .weak(),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    },
+                );
             });
         });
+        if end_app.is_some() {
+            self.confirm = end_app;
+        }
+        if let Some(by) = picked.get() {
+            self.sort = by;
+        }
 
         if let Some(app) = self.confirm.clone() {
-            egui::Window::new(format!("End {}?", app.name))
+            egui::Window::new(format!("End {}?", app.label))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -203,12 +267,12 @@ impl AppsPage {
                             self.confirm = None;
                             let failed = end(&self.sys, &app);
                             self.status = if failed == 0 {
-                                format!("Ended {}.", app.name)
+                                format!("Ended {}.", app.label)
                             } else {
                                 format!(
                                     "Couldn't end {failed} of {} {} processes. They probably need admin rights.",
                                     app.pids.len(),
-                                    app.name
+                                    app.label
                                 )
                             };
                             self.last = None; // refresh now so the row disappears
@@ -251,13 +315,13 @@ impl AppsPage {
         ui.add_space(4.0);
         list(ui, entries.len(), |ui, i| {
             let e = &entries[i];
-            line(ui, egui::Sense::hover(), |ui| {
+            let r = line(ui, egui::Sense::hover(), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if e.switch.is_some() {
                         let mut on = e.enabled;
-                        if ui.add(widgets::toggle(&mut on, &e.name)).changed() {
+                        if ui.add(widgets::toggle(&mut on, &e.label)).changed() {
                             if let Err(err) = crate::startup::set_enabled(e, on) {
-                                self.status = format!("Couldn't switch {}: {err}", e.name);
+                                self.status = format!("Couldn't switch {}: {err}", e.label);
                             }
                             refresh = true;
                         }
@@ -270,18 +334,65 @@ impl AppsPage {
                     let who = if e.everyone { "All users" } else { "You" };
                     ui.add_sized([72.0, LINE], plain(egui::RichText::new(who).weak()));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(plain(&e.name));
+                        ui.add(plain(&e.label).truncate());
                         ui.add_space(8.0);
-                        ui.add(plain(egui::RichText::new(&e.command).weak()).truncate())
-                            .on_hover_text(&e.command);
+                        ui.add(plain(egui::RichText::new(&e.publisher).weak()).truncate());
                     });
                 });
             });
+            // The full command stays one hover away for whoever wants it.
+            r.on_hover_text(&e.command);
         });
         if refresh {
             self.startup = None;
         }
     }
+}
+
+/// One line of Running now, or its header: name | processor | memory bar | memory | end task.
+/// The bar takes the room left over, so wide windows have no empty gap in the middle.
+fn columns(
+    ui: &mut egui::Ui,
+    end: impl FnOnce(&mut egui::Ui),
+    memory: impl FnOnce(&mut egui::Ui),
+    bar: impl FnOnce(&mut egui::Ui),
+    cpu: impl FnOnce(&mut egui::Ui),
+    name: impl FnOnce(&mut egui::Ui),
+) {
+    const GAP: f32 = 16.0;
+    let name_w = (ui.available_width() * 0.3).clamp(160.0, 320.0);
+    let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(w, LINE),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(w);
+                add(ui);
+            },
+        );
+    };
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let mut end = Some(end);
+        cell(ui, 88.0, &mut |ui| (end.take().unwrap())(ui));
+        let mut memory = Some(memory);
+        cell(ui, 72.0, &mut |ui| (memory.take().unwrap())(ui));
+        let bar_w = ui.available_width() - name_w - 72.0 - 2.0 * GAP;
+        let mut bar = Some(bar);
+        if bar_w >= 48.0 {
+            ui.allocate_ui_with_layout(
+                egui::vec2(bar_w, LINE),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| (bar.take().unwrap())(ui),
+            );
+        }
+        let mut cpu = Some(cpu);
+        cell(ui, 72.0, &mut |ui| (cpu.take().unwrap())(ui));
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            name(ui)
+        });
+    });
 }
 
 /// One process, as read from the system.
@@ -296,7 +407,10 @@ pub struct Proc {
 /// All processes of one program.
 #[derive(Clone)]
 pub struct App {
+    /// The file name, lowercase and without ".exe": what grouping and protection go by.
     pub name: String,
+    /// What to show: the program's own name, e.g. "Brave Browser" for brave.
+    pub label: String,
     pub pids: Vec<u32>,
     /// Percent of the whole CPU (0-100).
     pub cpu: f32,
@@ -315,10 +429,40 @@ pub fn from_system(sys: &sysinfo::System) -> Vec<App> {
         })
         .collect();
     // Per-process CPU is measured against one logical core.
-    group(
+    let mut apps = group(
         &procs,
         std::thread::available_parallelism().map_or(1, |n| n.get()),
-    )
+    );
+    for app in &mut apps {
+        let exe = app
+            .pids
+            .iter()
+            .find_map(|&pid| sys.process(sysinfo::Pid::from_u32(pid))?.exe());
+        app.label = label(&app.name, exe);
+    }
+    apps
+}
+
+/// A program's own name from its file details, read once per program. Falls back to the file
+/// name when Windows won't say where the program is (other accounts' processes).
+fn label(name: &str, exe: Option<&std::path::Path>) -> String {
+    static SEEN: std::sync::Mutex<BTreeMap<String, String>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = seen.get(name) {
+        return known.clone();
+    }
+    let Some(exe) = exe else {
+        return name.to_string();
+    };
+    let [description, product] =
+        crate::startup::version_strings(&exe.to_string_lossy(), ["FileDescription", "ProductName"]);
+    let own = [description, product]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_else(|| name.to_string());
+    seen.insert(name.to_string(), own.clone());
+    own
 }
 
 /// Ending these crashes or locks Windows (or closes Rigview), so the Apps page never offers it.
@@ -362,6 +506,7 @@ fn group(procs: &[Proc], cores: usize) -> Vec<App> {
         let lower = p.name.to_lowercase();
         let name = lower.strip_suffix(".exe").unwrap_or(&lower).to_string();
         let app = apps.entry(name.clone()).or_insert(App {
+            label: name.clone(),
             name,
             pids: Vec::new(),
             cpu: 0.0,

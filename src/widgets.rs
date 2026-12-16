@@ -234,10 +234,24 @@ pub fn plain(text: impl Into<egui::WidgetText>) -> egui::Label {
 }
 
 /// A card with a scrolling list of `n` lines, drawing only the ones in view.
-pub fn list(ui: &mut egui::Ui, n: usize, mut add: impl FnMut(&mut egui::Ui, usize)) {
+pub fn list(ui: &mut egui::Ui, n: usize, add: impl FnMut(&mut egui::Ui, usize)) {
+    table(ui, None::<fn(&mut egui::Ui)>, n, add);
+}
+
+/// A `list` with a header line of column names that stays put while the lines scroll.
+pub fn table(
+    ui: &mut egui::Ui,
+    header: Option<impl FnOnce(&mut egui::Ui)>,
+    n: usize,
+    mut add: impl FnMut(&mut egui::Ui, usize),
+) {
     crate::theme::card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
+        if let Some(header) = header {
+            line(ui, egui::Sense::hover(), header);
+            ui.add(egui::Separator::default().spacing(4.0));
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
             .show_rows(ui, LINE, n, |ui, range| {

@@ -434,7 +434,7 @@ fn busiest_tile(ui: &mut egui::Ui, busiest: &[crate::apps::App]) {
             .min_col_width(80.0)
             .show(ui, |ui| {
                 for app in busiest {
-                    ui.add(egui::Label::new(&app.name).truncate());
+                    ui.add(egui::Label::new(&app.label).truncate());
                     ui.label(format!("{:.1}% CPU", app.cpu));
                     ui.weak(human(app.memory));
                     ui.end_row();
