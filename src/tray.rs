@@ -1,14 +1,16 @@
 //! Tray icon with an Open / Quit menu, Windows notifications shown from it, and the
-//! Ctrl+Alt+R hotkey that brings Rigview up from anywhere.
+//! hotkey (Ctrl+Alt+R unless changed in Settings) that brings Rigview up from anywhere.
 //! Uses the Win32 tray API directly: a hidden window receives the icon's clicks, and
 //! eframe's message loop delivers them because both windows live on the main thread.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey,
 };
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -22,9 +24,76 @@ const QUIT: usize = 2;
 static APP: AtomicIsize = AtomicIsize::new(0);
 /// Set by the tray's Quit, so closing really quits instead of going to the tray.
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
-/// Whether Ctrl+Alt+R is Rigview's; false when another app already took it.
+/// Whether the hotkey is Rigview's; false when another app already took it.
 pub static HOTKEY: AtomicBool = AtomicBool::new(false);
-pub const HOTKEY_NAME: &str = "Ctrl+Alt+R";
+
+/// The keys that bring Rigview up, picked in Settings.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct Hotkey {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    /// A letter or digit.
+    pub key: char,
+}
+
+impl Default for Hotkey {
+    fn default() -> Self {
+        Self {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            key: 'R',
+        }
+    }
+}
+
+/// The keys Settings offers: letters, then digits.
+pub fn keys() -> impl Iterator<Item = char> {
+    ('A'..='Z').chain('0'..='9')
+}
+
+impl Hotkey {
+    /// Like Windows writes it: "Ctrl+Alt+R".
+    pub fn name(&self) -> String {
+        let mut parts = Vec::new();
+        for (on, name) in [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.win, "Win"),
+        ] {
+            if on {
+                parts.push(name.to_string());
+            }
+        }
+        parts.push(self.key.to_string());
+        parts.join("+")
+    }
+
+    /// Needs Ctrl, Alt or Win, so typing a capital letter never opens Rigview.
+    pub fn usable(&self) -> bool {
+        (self.ctrl || self.alt || self.win) && keys().any(|k| k == self.key)
+    }
+
+    fn modifiers(&self) -> HOT_KEY_MODIFIERS {
+        let mut m = MOD_NOREPEAT;
+        for (on, flag) in [
+            (self.ctrl, MOD_CONTROL),
+            (self.alt, MOD_ALT),
+            (self.shift, MOD_SHIFT),
+            (self.win, MOD_WIN),
+        ] {
+            if on {
+                m |= flag;
+            }
+        }
+        m
+    }
+}
 
 pub struct Tray {
     hwnd: HWND,
@@ -83,15 +152,20 @@ impl Tray {
                 let _ = DestroyWindow(hwnd);
                 return None;
             }
-            // shortcut: fixed key; make it a setting if people ask for another.
-            let ok = RegisterHotKey(
-                Some(hwnd),
-                1,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                u32::from(b'R'),
-            );
-            HOTKEY.store(ok.is_ok(), Ordering::Relaxed);
             Some(Self { hwnd })
+        }
+    }
+
+    /// Makes `key` the hotkey, in place of the last one. Returns false, with no hotkey, if
+    /// it isn't usable or another app already has it.
+    pub fn set_hotkey(&self, key: Hotkey) -> bool {
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.hwnd), 1);
+            // Letters and digits are their own virtual-key codes.
+            let ok = key.usable()
+                && RegisterHotKey(Some(self.hwnd), 1, key.modifiers(), key.key as u32).is_ok();
+            HOTKEY.store(ok, Ordering::Relaxed);
+            ok
         }
     }
 
