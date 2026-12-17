@@ -113,24 +113,7 @@ impl Home {
         let mut open_health = false;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            let customizing_id = egui::Id::unique("customizing home");
-            let mut customizing = ui.data(|d| d.get_temp(customizing_id)).unwrap_or(false);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.heading("Home");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if customizing {
-                        format!("{}  Done", icon::CHECK)
-                    } else {
-                        format!("{}  Customize", icon::PENCIL_SIMPLE)
-                    };
-                    if ui.button(label).clicked() {
-                        customizing = !customizing;
-                    }
-                });
-            });
-            ui.data_mut(|d| d.insert_temp(customizing_id, customizing));
-            ui.add_space(8.0);
+            let customizing = widgets::customize_title(ui, "Home");
             if customizing {
                 ui.label(
                     "Pick the tiles Home shows and their order. Changes show below as you go.",
