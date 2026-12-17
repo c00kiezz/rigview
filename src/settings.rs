@@ -7,6 +7,7 @@ use eframe::egui::{self, ThemePreference};
 use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
+use crate::layout::Layout;
 use crate::startup;
 use crate::theme::{self, Accent, Feel, Look, card};
 use crate::widgets;
@@ -24,6 +25,8 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub close_to_tray: bool,
     pub alerts: bool,
+    /// Which pages and Home tiles show, and in what order.
+    pub layout: Layout,
 }
 
 impl Default for Settings {
@@ -37,6 +40,7 @@ impl Default for Settings {
             reduce_motion: false,
             close_to_tray: false,
             alerts: true,
+            layout: Layout::default(),
         }
     }
 }
@@ -223,6 +227,11 @@ impl SettingsPage {
             if restyle {
                 theme::apply(ui.ctx(), s.feel());
             }
+        });
+
+        widgets::group(ui, "Pages", |ui| {
+            s.layout.pages_ui(ui);
+            ui.weak("Hidden pages stay out of the side rail. Choose Home's tiles with Customize on Home.");
         });
 
         widgets::group(ui, "Startup and tray", |ui| {
