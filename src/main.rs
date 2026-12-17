@@ -10,6 +10,7 @@ mod history;
 mod home;
 mod installed;
 mod junk;
+mod layout;
 mod reg;
 mod scan;
 mod sensors;
@@ -32,16 +33,7 @@ use eframe::egui::{Color32, Id, Sense, vec2};
 use egui_phosphor::regular as icon;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-#[derive(PartialEq, Clone, Copy)]
-enum Page {
-    Home,
-    Storage,
-    Apps,
-    Health,
-    Tweaks,
-    Actions,
-    Settings,
-}
+use layout::{Item, Page};
 
 struct App {
     page: Page,
@@ -155,19 +147,12 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let pages = [
-                    (Page::Home, icon::HOUSE, "Home"),
-                    (Page::Storage, icon::HARD_DRIVES, "Storage"),
-                    (Page::Apps, icon::APP_WINDOW, "Apps"),
-                    (Page::Health, icon::HEARTBEAT, "Health"),
-                    (Page::Tweaks, icon::SLIDERS_HORIZONTAL, "Tweaks"),
-                    (Page::Actions, icon::LIGHTNING, "Quick actions"),
-                    (Page::Settings, icon::GEAR, "Settings"),
-                ];
+                // Pages picked in Settings, in their order.
+                let pages: Vec<Page> = self.settings.settings.layout.pages().collect();
                 let mut pill_y = None;
-                for (page, glyph, name) in pages {
+                for page in pages {
                     let selected = self.page == page;
-                    let r = nav_item(ui, selected, glyph, name, open > 0.5, p);
+                    let r = nav_item(ui, selected, page.icon(), page.name(), open > 0.5, p);
                     if r.clicked() && self.page != page {
                         self.page = page;
                         self.visits += 1;
@@ -202,7 +187,7 @@ impl eframe::App for App {
                 ui.add_space((1.0 - t) * 12.0);
                 match self.page {
                     Page::Home => {
-                        if self.home.ui(ui) {
+                        if self.home.ui(ui, &mut self.settings.settings.layout) {
                             self.page = Page::Health;
                             self.visits += 1;
                         }
@@ -265,10 +250,12 @@ fn main() -> eframe::Result {
                 .storage
                 .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
                 .unwrap_or_default();
-            let settings: settings::Settings = cc
+            let mut settings: settings::Settings = cc
                 .storage
                 .and_then(|s| eframe::get_value(s, "settings"))
                 .unwrap_or_default();
+            settings.layout.clean();
+            let start = settings.layout.start();
             theme::apply(&cc.egui_ctx, settings.feel());
             cc.egui_ctx.set_zoom_factor(settings.zoom());
             cc.egui_ctx.set_theme(settings.theme);
@@ -294,7 +281,7 @@ fn main() -> eframe::Result {
                 sensors.clone(),
             );
             Ok(Box::new(App {
-                page: Page::Home,
+                page: start,
                 home: home::Home::new(sensors)?,
                 storage: storage::Storage::new(
                     cc.storage
