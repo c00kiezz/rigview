@@ -8,7 +8,7 @@ use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
 use crate::startup;
-use crate::theme::{self, Look, card};
+use crate::theme::{self, Accent, Feel, Look, card};
 use crate::widgets;
 
 /// Saved between runs. Start with Windows isn't here: Windows' own list is the truth for that.
@@ -17,6 +17,11 @@ use crate::widgets;
 pub struct Settings {
     pub look: Look,
     pub theme: ThemePreference,
+    pub accent: Accent,
+    /// egui's zoom: 1.0 is the normal size.
+    pub text_size: f32,
+    pub compact: bool,
+    pub reduce_motion: bool,
     pub close_to_tray: bool,
     pub alerts: bool,
 }
@@ -26,9 +31,45 @@ impl Default for Settings {
         Self {
             look: Look::Windows,
             theme: ThemePreference::System,
+            accent: Accent::Theme,
+            text_size: 1.0,
+            compact: false,
+            reduce_motion: false,
             close_to_tray: false,
             alerts: true,
         }
+    }
+}
+
+/// The text sizes Settings offers. Ctrl+plus and Ctrl+minus can go between them.
+const TEXT_SIZES: std::ops::RangeInclusive<f32> = 0.8..=1.5;
+
+impl Settings {
+    pub fn feel(&self) -> Feel {
+        Feel {
+            look: self.look,
+            accent: self.accent,
+            compact: self.compact,
+            reduce_motion: self.reduce_motion,
+        }
+    }
+
+    /// The saved text size, or the normal one if the save is broken.
+    pub fn zoom(&self) -> f32 {
+        if (0.5..=3.0).contains(&self.text_size) {
+            self.text_size
+        } else {
+            1.0
+        }
+    }
+
+    /// Back to how Rigview looks out of the box. The theme and mode stay.
+    fn reset_feel(&mut self) {
+        let d = Settings::default();
+        self.accent = d.accent;
+        self.text_size = d.text_size;
+        self.compact = d.compact;
+        self.reduce_motion = d.reduce_motion;
     }
 }
 
@@ -55,13 +96,15 @@ impl SettingsPage {
         let s = &mut self.settings;
 
         widgets::group(ui, "Appearance", |ui| {
+            let mut restyle = false;
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     for look in Look::ALL {
-                        if look_card(ui, look, s.look == look).clicked() && s.look != look {
+                        if look_card(ui, look, s.accent, s.look == look).clicked() && s.look != look
+                        {
                             s.look = look;
-                            theme::apply(ui.ctx(), look);
+                            restyle = true;
                         }
                     }
                 });
@@ -88,6 +131,98 @@ impl SettingsPage {
                     }
                 },
             );
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::caption(ui, icon::PALETTE, "Accent color");
+                ui.weak("Buttons, switches and charts. Each color is checked to read well on every theme.");
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for accent in Accent::ALL {
+                        if accent_chip(ui, s.look, accent, s.accent == accent).clicked()
+                            && s.accent != accent
+                        {
+                            s.accent = accent;
+                            restyle = true;
+                        }
+                    }
+                });
+            });
+            widgets::row(
+                ui,
+                icon::TEXT_AA,
+                "Text size",
+                "Makes everything bigger or smaller. Ctrl+plus and Ctrl+minus work too.",
+                |ui| {
+                    // Zooming while dragging would move the slider out from under the pointer,
+                    // so the dragged value waits here until the pointer lets go.
+                    let id = egui::Id::unique("text size while dragging");
+                    let mut percent = ui
+                        .data(|d| d.get_temp::<f32>(id))
+                        .unwrap_or_else(|| (ui.ctx().zoom_factor() * 100.0).round());
+                    let r = ui.add(
+                        egui::Slider::new(
+                            &mut percent,
+                            TEXT_SIZES.start() * 100.0..=TEXT_SIZES.end() * 100.0,
+                        )
+                        .step_by(5.0)
+                        .suffix("%"),
+                    );
+                    if r.dragged() {
+                        ui.data_mut(|d| d.insert_temp(id, percent));
+                    } else {
+                        ui.data_mut(|d| d.remove::<f32>(id));
+                        if r.changed() || r.drag_stopped() {
+                            s.text_size = percent / 100.0;
+                            ui.ctx().set_zoom_factor(s.text_size);
+                        }
+                    }
+                },
+            );
+            widgets::row(
+                ui,
+                icon::ROWS,
+                "Compact layout",
+                "Less space around rows and cards, so more fits on screen",
+                |ui| {
+                    restyle |= ui
+                        .add(widgets::toggle(&mut s.compact, "Compact layout"))
+                        .changed();
+                },
+            );
+            let motion_hint = if crate::window::animations() {
+                "No fading or sliding when you change pages or open panels"
+            } else {
+                "Already off: Windows' animation effects are off"
+            };
+            widgets::row(ui, icon::SNEAKER_MOVE, "Reduce motion", motion_hint, |ui| {
+                restyle |= ui
+                    .add(widgets::toggle(&mut s.reduce_motion, "Reduce motion"))
+                    .changed();
+            });
+            widgets::row(
+                ui,
+                icon::ARROW_COUNTER_CLOCKWISE,
+                "Reset appearance",
+                "Accent, text size, layout and motion go back to how they started",
+                |ui| {
+                    let d = Settings::default();
+                    let changed = s.accent != d.accent
+                        || ui.ctx().zoom_factor() != d.text_size
+                        || s.compact != d.compact
+                        || s.reduce_motion != d.reduce_motion;
+                    if ui
+                        .add_enabled(changed, egui::Button::new("Reset"))
+                        .clicked()
+                    {
+                        s.reset_feel();
+                        ui.ctx().set_zoom_factor(s.text_size);
+                        restyle = true;
+                    }
+                },
+            );
+            if restyle {
+                theme::apply(ui.ctx(), s.feel());
+            }
         });
 
         widgets::group(ui, "Startup and tray", |ui| {
@@ -177,8 +312,60 @@ impl SettingsPage {
     }
 }
 
+/// An accent choice: a dot in its shade for the current mode, with its name on hover. The
+/// theme's own accent and Windows' show as a half-and-half dot of their dark and light shades.
+fn accent_chip(ui: &mut egui::Ui, look: Look, accent: Accent, selected: bool) -> egui::Response {
+    use egui::{Stroke, vec2};
+    let p = theme::palette(ui.ctx());
+    let [dark, light] = theme::palettes(look, accent);
+    let shade = if ui.visuals().dark_mode {
+        dark.accent
+    } else {
+        light.accent
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, accent.name())
+    });
+    let painter = ui.painter();
+    let c = rect.center();
+    painter.circle_filled(c, 12.0, shade);
+    if matches!(accent, Accent::Theme | Accent::Windows) {
+        // A small mark tells "follow the theme" and "follow Windows" apart from plain colors.
+        let glyph = if accent == Accent::Windows {
+            icon::WINDOWS_LOGO
+        } else {
+            icon::PAINT_BRUSH
+        };
+        let ink = if ui.visuals().dark_mode {
+            dark.on_accent
+        } else {
+            light.on_accent
+        };
+        painter.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::proportional(13.0),
+            ink,
+        );
+    }
+    let ring = match (selected, response.hovered()) {
+        (true, _) => Some(Stroke::new(2.0, p.text)),
+        (false, true) => Some(Stroke::new(1.0, p.muted)),
+        _ => None,
+    };
+    if let Some(ring) = ring {
+        painter.circle_stroke(c, 15.0, ring);
+    }
+    if response.has_focus() {
+        painter.circle_stroke(c, 16.0, Stroke::new(2.0, p.accent));
+    }
+    response.on_hover_text(accent.name())
+}
+
 /// A theme choice: its dark and light palettes side by side, then its name and font.
-fn look_card(ui: &mut egui::Ui, look: Look, selected: bool) -> egui::Response {
+fn look_card(ui: &mut egui::Ui, look: Look, accent: Accent, selected: bool) -> egui::Response {
     use egui::{Rect, Stroke, StrokeKind, pos2, vec2};
     let p = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(160.0, 118.0), egui::Sense::click());
@@ -197,7 +384,7 @@ fn look_card(ui: &mut egui::Ui, look: Look, selected: bool) -> egui::Response {
 
     let inner = rect.shrink(8.0);
     let mini_w = (inner.width() - 6.0) / 2.0;
-    for (i, q) in look.palettes().into_iter().enumerate() {
+    for (i, q) in theme::palettes(look, accent).into_iter().enumerate() {
         let mini = Rect::from_min_size(
             inner.min + vec2(i as f32 * (mini_w + 6.0), 0.0),
             vec2(mini_w, 60.0),
@@ -259,4 +446,43 @@ fn look_card(ui: &mut egui::Ui, look: Look, selected: bool) -> egui::Response {
         p.muted,
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_saved_text_size_opens_at_the_normal_size() {
+        for (saved, opens) in [(1.25, 1.25), (0.0, 1.0), (f32::NAN, 1.0), (40.0, 1.0)] {
+            let s = Settings {
+                text_size: saved,
+                ..Default::default()
+            };
+            assert_eq!(s.zoom(), opens, "saved {saved}");
+        }
+    }
+
+    #[test]
+    fn reset_appearance_keeps_the_theme_and_mode() {
+        let mut s = Settings {
+            look: Look::Sand,
+            theme: ThemePreference::Dark,
+            accent: Accent::Pink,
+            text_size: 1.3,
+            compact: true,
+            reduce_motion: true,
+            ..Default::default()
+        };
+        s.reset_feel();
+        assert_eq!((s.look, s.theme), (Look::Sand, ThemePreference::Dark));
+        assert_eq!(
+            s.feel(),
+            Feel {
+                look: Look::Sand,
+                ..Feel::default()
+            }
+        );
+        assert_eq!(s.text_size, 1.0);
+    }
 }

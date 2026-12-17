@@ -102,6 +102,10 @@ impl eframe::App for App {
             return;
         }
         self.in_tray = false;
+        // Ctrl+plus and Ctrl+minus zoom too, so the saved text size follows egui's zoom.
+        let zoom = ui.ctx().zoom_factor();
+        self.settings.settings.text_size = zoom;
+        window::set_zoom(zoom);
         let p = theme::palette(ui.ctx());
         let dark = ui.visuals().dark_mode;
         let look = self.settings.settings.look;
@@ -265,7 +269,8 @@ fn main() -> eframe::Result {
                 .storage
                 .and_then(|s| eframe::get_value(s, "settings"))
                 .unwrap_or_default();
-            theme::apply(&cc.egui_ctx, settings.look);
+            theme::apply(&cc.egui_ctx, settings.feel());
+            cc.egui_ctx.set_zoom_factor(settings.zoom());
             cc.egui_ctx.set_theme(settings.theme);
             let settings = settings::SettingsPage::new(settings);
             let hwnd = match cc.window_handle().map(|h| h.as_raw()) {

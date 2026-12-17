@@ -22,7 +22,7 @@ Rigview runs on Windows 10 and 11.
 | **Health** | Whether your drives are healthy and your battery is worn, how long since the last restart, Windows updates waiting or needing a restart, and CPU, memory and temperature over the last 24 hours |
 | **Tweaks** | Switch off Windows' tips, ads, tracking, web search, Copilot and Recall; tidy the taskbar and File Explorer; small speed-ups for gaming; pick a power plan; keep the PC awake; remove preinstalled apps. An **Advanced** tab adds in-depth speed tweaks (background services, search indexing, GPU scheduling, game priority, Memory integrity, animations, faster shut down) that each say what they cost and how risky they are, plus a restore point button. Every switch can be undone |
 | **Quick actions** | Free up space in one click (temporary files, crash reports, browser and shader caches), one click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites |
-| **Settings** | Four themes (Windows, Graphite, Midnight, Sand), each in light and dark, start with Windows, keep running in the tray, a notification when a drive is almost full or a CPU or GPU runs very hot, and Ctrl+Alt+R to bring Rigview up from anywhere |
+| **Settings** | Four themes (Windows, Graphite, Midnight, Sand), each in light and dark, with your pick of accent color, text size, a compact layout and reduce motion; start with Windows, keep running in the tray, a notification when a drive is almost full or a CPU or GPU runs very hot, and Ctrl+Alt+R to bring Rigview up from anywhere |
 
 ![Rigview's Storage page: the Windows folder broken down by size](docs/storage.png)
 

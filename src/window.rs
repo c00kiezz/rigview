@@ -5,7 +5,7 @@
 //! opens Snap layouts.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use eframe::egui;
 
@@ -128,9 +128,18 @@ fn set<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> bool {
     unsafe { DwmSetWindowAttribute(hwnd, attribute, value as *const T as *const _, size).is_ok() }
 }
 
+/// egui's zoom (Settings' text size), so the title bar Windows hit-tests grows with the one
+/// egui draws.
+static ZOOM: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0
+
+pub fn set_zoom(zoom: f32) {
+    ZOOM.store(zoom.to_bits(), Ordering::Relaxed);
+}
+
 fn px(hwnd: HWND, points: f32) -> i32 {
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    (points * dpi as f32 / 96.0).round() as i32
+    let zoom = f32::from_bits(ZOOM.load(Ordering::Relaxed));
+    (points * zoom * dpi as f32 / 96.0).round() as i32
 }
 
 /// What the point (`x`, `y`) in a client area `width` wide is, when the window itself said
