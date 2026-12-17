@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use eframe::epaint::text::VariationCoords;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -139,11 +139,6 @@ impl Look {
         }
     }
 
-    /// Dark, then light.
-    pub fn palettes(self) -> [&'static Palette; 2] {
-        self.palettes_with(WINDOWS.get_or_init(|| windows_palettes(accent_palette().as_deref())))
-    }
-
     fn palettes_with(self, windows: &[Palette; 2]) -> [&Palette; 2] {
         let [d, l] = match self {
             Look::Windows => return [&windows[0], &windows[1]],
@@ -155,9 +150,123 @@ impl Look {
     }
 }
 
+/// The accent picked in Settings: the theme's own, Windows' accent color, or one of a few
+/// colors. Each color has a lighter shade for dark mode and a deeper one for light mode,
+/// the way Windows picks shades of its accent.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+pub enum Accent {
+    #[default]
+    Theme,
+    Windows,
+    Blue,
+    Teal,
+    Green,
+    Orange,
+    Red,
+    Pink,
+    Purple,
+}
+
+impl Accent {
+    pub const ALL: [Accent; 9] = [
+        Accent::Theme,
+        Accent::Windows,
+        Accent::Blue,
+        Accent::Teal,
+        Accent::Green,
+        Accent::Orange,
+        Accent::Red,
+        Accent::Pink,
+        Accent::Purple,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Accent::Theme => "Theme's own",
+            Accent::Windows => "Windows accent",
+            Accent::Blue => "Blue",
+            Accent::Teal => "Teal",
+            Accent::Green => "Green",
+            Accent::Orange => "Orange",
+            Accent::Red => "Red",
+            Accent::Pink => "Pink",
+            Accent::Purple => "Purple",
+        }
+    }
+
+    /// The shade on dark, then on light; `None` keeps the theme's own accent.
+    pub fn shades(self, windows: &[Palette; 2]) -> Option<[Color32; 2]> {
+        let pair = |dark, light| Some([hex(dark), hex(light)]);
+        match self {
+            Accent::Theme => None,
+            Accent::Windows => Some([windows[0].accent, windows[1].accent]),
+            Accent::Blue => pair(0x60CDFF, 0x005FB8),
+            Accent::Teal => pair(0x4FD8CC, 0x00747A),
+            Accent::Green => pair(0x6CCB5F, 0x0F7B0F),
+            Accent::Orange => pair(0xFFA463, 0xB34700),
+            Accent::Red => pair(0xFF8F86, 0xC42B1C),
+            Accent::Pink => pair(0xFF8FCB, 0xBF0077),
+            Accent::Purple => pair(0xC2A6FF, 0x7239D6),
+        }
+    }
+}
+
+/// Everything in Settings that changes how Rigview looks, except text size (egui's zoom).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Feel {
+    pub look: Look,
+    pub accent: Accent,
+    /// Less space around rows and cards, so more fits on screen.
+    pub compact: bool,
+    /// No motion, even when Windows' animation effects are on.
+    pub reduce_motion: bool,
+}
+
 // shortcut: the Windows accent is read once at start, so a new accent shows after a restart; re-read on WM_SETTINGCHANGE if people ask.
-static WINDOWS: OnceLock<[Palette; 2]> = OnceLock::new();
+/// Both palettes of every theme with every accent, worked out once, so `palette` can hand out
+/// `&'static` ones. Indexed by `slot`.
+static TABLE: OnceLock<Vec<[Palette; 2]>> = OnceLock::new();
+/// The `slot` in use.
 static CURRENT: AtomicU8 = AtomicU8::new(0);
+/// The look whose font is installed, or `u8::MAX` before the first `apply`.
+static FONTS: AtomicU8 = AtomicU8::new(u8::MAX);
+static COMPACT: AtomicBool = AtomicBool::new(false);
+
+fn slot(look: Look, accent: Accent) -> usize {
+    look as usize * Accent::ALL.len() + accent as usize
+}
+
+fn table() -> &'static [[Palette; 2]] {
+    TABLE.get_or_init(|| build_table(&windows_palettes(accent_palette().as_deref())))
+}
+
+fn build_table(windows: &[Palette; 2]) -> Vec<[Palette; 2]> {
+    let mut all = Vec::with_capacity(Look::ALL.len() * Accent::ALL.len());
+    for look in Look::ALL {
+        let [dark, light] = look.palettes_with(windows);
+        for accent in Accent::ALL {
+            all.push(match accent.shades(windows) {
+                None => [*dark, *light],
+                Some([d, l]) => [
+                    with_accent(dark, d).unwrap_or(*dark),
+                    with_accent(light, l).unwrap_or(*light),
+                ],
+            });
+        }
+    }
+    all
+}
+
+/// The theme's dark and light palettes with `accent`.
+pub fn palettes(look: Look, accent: Accent) -> [&'static Palette; 2] {
+    let [d, l] = &table()[slot(look, accent)];
+    [d, l]
+}
+
+/// Whether Settings has the compact layout on.
+pub fn compact() -> bool {
+    COMPACT.load(Ordering::Relaxed)
+}
 
 fn accent_palette() -> Option<Vec<u8>> {
     use windows::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -168,6 +277,28 @@ fn accent_palette() -> Option<Vec<u8>> {
     .remove("AccentPalette")
 }
 
+/// `base` with `accent` for buttons, toggles and charts, and black or white ink on it,
+/// whichever reads better. `None` if the accent doesn't stand out from a card (3:1) or no ink
+/// reads on it (4.5:1).
+fn with_accent(base: &Palette, accent: Color32) -> Option<Palette> {
+    if contrast(accent, base.card) < 3.0 {
+        return None;
+    }
+    let ink = [Color32::BLACK, Color32::WHITE]
+        .into_iter()
+        .max_by(|&x, &y| contrast(x, accent).total_cmp(&contrast(y, accent)))
+        .unwrap();
+    if contrast(ink, accent) < 4.5 {
+        return None;
+    }
+    Some(Palette {
+        accent,
+        on_accent: ink,
+        series: accent,
+        ..*base
+    })
+}
+
 /// The Windows theme's palettes, using the shades Windows itself picks from the user's accent
 /// (`AccentPalette` holds Light3, Light2, Light1, Accent, Dark1, …): Light2 on dark, Dark1 on
 /// light, as Windows 11 apps do. Falls back to Windows' default blue if one isn't readable.
@@ -176,24 +307,8 @@ fn windows_palettes(accent_palette: Option<&[u8]>) -> [Palette; 2] {
         let b = accent_palette.filter(|b| b.len() >= 32)?;
         Some(Color32::from_rgb(b[i * 4], b[i * 4 + 1], b[i * 4 + 2]))
     };
-    [(WINDOWS_DARK, shade(1)), (WINDOWS_LIGHT, shade(4))].map(|(base, accent)| {
-        let Some(accent) = accent.filter(|&a| contrast(a, base.card) >= 3.0) else {
-            return base;
-        };
-        let ink = [Color32::BLACK, Color32::WHITE]
-            .into_iter()
-            .max_by(|&x, &y| contrast(x, accent).total_cmp(&contrast(y, accent)))
-            .unwrap();
-        if contrast(ink, accent) < 4.5 {
-            return base;
-        }
-        Palette {
-            accent,
-            on_accent: ink,
-            series: accent,
-            ..base
-        }
-    })
+    [(WINDOWS_DARK, shade(1)), (WINDOWS_LIGHT, shade(4))]
+        .map(|(base, accent)| accent.and_then(|a| with_accent(&base, a)).unwrap_or(base))
 }
 
 /// WCAG contrast ratio, 1 to 21.
@@ -214,7 +329,7 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 }
 
 pub fn palette(ctx: &egui::Context) -> &'static Palette {
-    let [dark, light] = Look::ALL[CURRENT.load(Ordering::Relaxed) as usize].palettes();
+    let [dark, light] = &table()[CURRENT.load(Ordering::Relaxed) as usize];
     if ctx.global_style().visuals.dark_mode {
         dark
     } else {
@@ -258,14 +373,19 @@ fn faces(look: Look) -> Option<(FontData, FontData)> {
     }
 }
 
-/// Installs the look's font and both of its palettes. Called at start and from Settings.
-pub fn apply(ctx: &egui::Context, look: Look) {
-    CURRENT.store(look as u8, Ordering::Relaxed);
-    ctx.set_fonts(fonts(look));
+/// Installs the look's font and both of its palettes, with the accent, spacing and motion
+/// picked in Settings. Called at start and from Settings.
+pub fn apply(ctx: &egui::Context, feel: Feel) {
+    CURRENT.store(slot(feel.look, feel.accent) as u8, Ordering::Relaxed);
+    COMPACT.store(feel.compact, Ordering::Relaxed);
+    // Fonts only change with the theme; installing them again would re-render every glyph.
+    if FONTS.swap(feel.look as u8, Ordering::Relaxed) != feel.look as u8 {
+        ctx.set_fonts(fonts(feel.look));
+    }
 
-    let [dark, light] = look.palettes();
+    let [dark, light] = palettes(feel.look, feel.accent);
     for (theme, p) in [(Theme::Dark, dark), (Theme::Light, light)] {
-        style(ctx, theme, p);
+        style(ctx, theme, p, feel);
     }
 }
 
@@ -287,10 +407,10 @@ fn fonts(look: Look) -> FontDefinitions {
     fonts
 }
 
-fn style(ctx: &egui::Context, theme: Theme, p: &Palette) {
-    let animate = crate::window::animations();
+fn style(ctx: &egui::Context, theme: Theme, p: &Palette, feel: Feel) {
+    let animate = crate::window::animations() && !feel.reduce_motion;
     ctx.style_mut_of(theme, |style| {
-        // Windows' "Animation effects" off means no motion anywhere in Rigview.
+        // Windows' "Animation effects" off, or Reduce motion on, means no motion anywhere.
         style.animation_time = if animate { 0.2 } else { 0.0 };
         let strong = FontFamily::Name(SEMIBOLD.into());
         style.text_styles = [
@@ -303,9 +423,15 @@ fn style(ctx: &egui::Context, theme: Theme, p: &Palette) {
             (TextStyle::Monospace, FontId::monospace(13.0)),
         ]
         .into();
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        style.spacing.interact_size.y = 30.0;
+        if feel.compact {
+            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+            style.spacing.button_padding = egui::vec2(8.0, 3.0);
+            style.spacing.interact_size.y = 24.0;
+        } else {
+            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.button_padding = egui::vec2(12.0, 6.0);
+            style.spacing.interact_size.y = 30.0;
+        }
 
         let v = &mut style.visuals;
         v.panel_fill = p.bg;
@@ -350,7 +476,7 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(8)
-        .inner_margin(Margin::same(16))
+        .inner_margin(Margin::same(if compact() { 10 } else { 16 }))
         .show(ui, add)
         .inner
 }
@@ -442,6 +568,37 @@ mod tests {
                 readable(dark, &format!("{} dark", look.name()));
                 readable(light, &format!("{} light", look.name()));
             }
+        }
+    }
+
+    #[test]
+    fn every_accent_is_readable_on_every_theme_and_never_falls_back() {
+        for windows_accent in [None, Some(&BLUE[..])] {
+            let windows = windows_palettes(windows_accent);
+            let table = build_table(&windows);
+            for look in Look::ALL {
+                let own = look.palettes_with(&windows);
+                for accent in Accent::ALL {
+                    let pair = &table[slot(look, accent)];
+                    for (mode, p) in ["dark", "light"].into_iter().enumerate() {
+                        let what = format!("{} {p} with {}", look.name(), accent.name());
+                        readable(&pair[mode], &what);
+                        match accent.shades(&windows) {
+                            None => assert_eq!(&pair[mode], own[mode], "{what}"),
+                            Some(shades) => assert_eq!(pair[mode].accent, shades[mode], "{what}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_accent_keeps_its_name_and_old_saves_still_load() {
+        // Settings saved before accents existed have no accent: they get the theme's own.
+        assert_eq!(Accent::default(), Accent::Theme);
+        for accent in Accent::ALL {
+            assert_eq!(Accent::ALL[accent as usize], accent);
         }
     }
 

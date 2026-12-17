@@ -102,7 +102,7 @@ fn focus_ring(ui: &Ui, r: &Response, radius: u8) {
 
 /// A titled group of rows, 4px apart, with room above it.
 pub fn group(ui: &mut Ui, title: &str, rows: impl FnOnce(&mut Ui)) {
-    ui.add_space(16.0);
+    ui.add_space(if crate::theme::compact() { 8.0 } else { 16.0 });
     ui.label(RichText::new(title).family(egui::FontFamily::Name(SEMIBOLD.into())));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -328,7 +328,9 @@ fn row_ui(
     control: impl FnOnce(&mut Ui),
 ) -> Response {
     let p = palette(ui.ctx());
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), sense);
+    let compact = crate::theme::compact();
+    let height = if compact { 48.0 } else { 64.0 };
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     let lift = if sense.senses_click() {
         hover(ui, &r)
     } else {
@@ -343,7 +345,11 @@ fn row_ui(
     );
     focus_ring(ui, &r, 8);
 
-    let mut inner = rect.shrink2(vec2(16.0, 12.0));
+    let mut inner = rect.shrink2(if compact {
+        vec2(12.0, 6.0)
+    } else {
+        vec2(16.0, 12.0)
+    });
     if let Some(angle) = chevron {
         // A chevron that turns over as the panel opens.
         let c = pos2(inner.right() - 6.0, inner.center().y);
