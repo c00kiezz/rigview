@@ -1,15 +1,17 @@
 //! The Settings page: theme, start with Windows, tray and alerts.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, ThemePreference};
 use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
+use crate::alerts::{self, Limits};
 use crate::layout::Layout;
 use crate::startup;
 use crate::theme::{self, Accent, Feel, Look, card};
+use crate::tray::{self, Hotkey, Tray};
 use crate::widgets;
 
 /// Saved between runs. Start with Windows isn't here: Windows' own list is the truth for that.
@@ -27,6 +29,11 @@ pub struct Settings {
     pub alerts: bool,
     /// Which pages and Home tiles show, and in what order.
     pub layout: Layout,
+    /// °C at which a CPU or GPU counts as hot.
+    pub hot_limit: f32,
+    /// Percent free under which a drive counts as almost full.
+    pub full_limit: f32,
+    pub hotkey: Hotkey,
 }
 
 impl Default for Settings {
@@ -41,14 +48,33 @@ impl Default for Settings {
             close_to_tray: false,
             alerts: true,
             layout: Layout::default(),
+            hot_limit: Limits::default().hot,
+            full_limit: Limits::default().full as f32 * 100.0,
+            hotkey: Hotkey::default(),
         }
     }
 }
+
+/// The temperatures (°C) and free space (%) Settings offers as alert limits.
+const HOT_LIMITS: std::ops::RangeInclusive<f32> = 60.0..=100.0;
+const FULL_LIMITS: std::ops::RangeInclusive<f32> = 1.0..=25.0;
 
 /// The text sizes Settings offers. Ctrl+plus and Ctrl+minus can go between them.
 const TEXT_SIZES: std::ops::RangeInclusive<f32> = 0.8..=1.5;
 
 impl Settings {
+    /// The alert limits, kept within what Settings offers in case the save is broken.
+    pub fn limits(&self) -> Limits {
+        let clamp = |v: f32, r: std::ops::RangeInclusive<f32>, d: f32| {
+            if r.contains(&v) { v } else { d }
+        };
+        let d = Limits::default();
+        Limits {
+            hot: clamp(self.hot_limit, HOT_LIMITS, d.hot),
+            full: clamp(self.full_limit, FULL_LIMITS, d.full as f32 * 100.0) as f64 / 100.0,
+        }
+    }
+
     pub fn feel(&self) -> Feel {
         Feel {
             look: self.look,
@@ -80,7 +106,7 @@ impl Settings {
 pub struct SettingsPage {
     pub settings: Settings,
     /// Read by the alerts thread.
-    pub alerts_on: Arc<AtomicBool>,
+    pub alerts: Arc<alerts::Config>,
     starts: bool,
     status: String,
 }
@@ -88,14 +114,15 @@ pub struct SettingsPage {
 impl SettingsPage {
     pub fn new(settings: Settings) -> Self {
         Self {
-            alerts_on: Arc::new(AtomicBool::new(settings.alerts)),
+            alerts: Arc::new(alerts::Config::new(settings.alerts, settings.limits())),
             settings,
             starts: startup::rigview_starts(),
             status: String::new(),
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, has_tray: bool) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, tray: Option<&Tray>) {
+        let has_tray = tray.is_some();
         theme::page_title(ui, "Settings");
         let s = &mut self.settings;
 
@@ -269,19 +296,46 @@ impl SettingsPage {
                     );
                 },
             );
-            let key = crate::tray::HOTKEY_NAME;
-            let hint = if crate::tray::HOTKEY.load(Ordering::Relaxed) {
-                format!("Press {key} anywhere to bring Rigview up")
-            } else {
-                format!("Off: {key} is already used by another app")
-            };
-            if has_tray {
-                widgets::row(ui, icon::KEYBOARD, "Shortcut", &hint, |_| {});
+            if let Some(tray) = tray {
+                let key = s.hotkey;
+                let hint = if !key.usable() {
+                    "Off: pick Ctrl, Alt or Win, and a key".to_string()
+                } else if tray::HOTKEY.load(Ordering::Relaxed) {
+                    format!("Press {} anywhere to bring Rigview up", key.name())
+                } else {
+                    format!("Off: {} is already used by another app", key.name())
+                };
+                widgets::row(ui, icon::KEYBOARD, "Shortcut", &hint, |ui| {
+                    let mut k = s.hotkey;
+                    egui::ComboBox::from_id_salt("hotkey key")
+                        .width(48.0)
+                        .selected_text(k.key.to_string())
+                        .show_ui(ui, |ui| {
+                            for c in tray::keys() {
+                                ui.selectable_value(&mut k.key, c, c.to_string());
+                            }
+                        });
+                    for (on, name) in [
+                        (&mut k.win, "Win"),
+                        (&mut k.shift, "Shift"),
+                        (&mut k.alt, "Alt"),
+                        (&mut k.ctrl, "Ctrl"),
+                    ] {
+                        if ui.add(egui::Button::selectable(*on, name)).clicked() {
+                            *on = !*on;
+                        }
+                    }
+                    if k != s.hotkey {
+                        s.hotkey = k;
+                        tray.set_hotkey(k);
+                    }
+                });
             }
         });
 
         widgets::group(ui, "Alerts", |ui| {
-            let alerts_on = &self.alerts_on;
+            let config = &self.alerts;
+            let mut on = s.alerts;
             widgets::expander(
                 ui,
                 icon::BELL,
@@ -289,26 +343,49 @@ impl SettingsPage {
                 "Full drives and hot parts",
                 |ui| {
                     if ui
-                        .add_enabled(
-                            has_tray,
-                            widgets::toggle(&mut s.alerts, "Warn me about problems"),
-                        )
+                        .add_enabled(has_tray, widgets::toggle(&mut on, "Warn me about problems"))
                         .changed()
                     {
-                        alerts_on.store(s.alerts, Ordering::Relaxed);
+                        config.on.store(on, Ordering::Relaxed);
                     }
                 },
                 |ui| {
-                    ui.label(
-                        "A Windows notification when a drive is almost full (under 5% free) or \
-                         a CPU or GPU reaches 90 °C.",
-                    );
+                    ui.label("A Windows notification when a drive or part crosses these lines:");
+                    let before = (s.hot_limit, s.full_limit);
+                    ui.horizontal(|ui| {
+                        ui.label("A CPU or GPU reaches");
+                        ui.add(
+                            egui::Slider::new(&mut s.hot_limit, HOT_LIMITS)
+                                .step_by(1.0)
+                                .suffix(" °C"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("A drive has less than");
+                        ui.add(
+                            egui::Slider::new(&mut s.full_limit, FULL_LIMITS)
+                                .step_by(1.0)
+                                .suffix("% free"),
+                        );
+                    });
+                    if before != (s.hot_limit, s.full_limit) {
+                        config.set_limits(s.limits());
+                    }
+                    let d = Settings::default();
+                    if (s.hot_limit, s.full_limit) != (d.hot_limit, d.full_limit)
+                        && ui.small_button("Back to 90 °C and 5%").clicked()
+                    {
+                        s.hot_limit = d.hot_limit;
+                        s.full_limit = d.full_limit;
+                        config.set_limits(s.limits());
+                    }
                     ui.weak(
                         "Each problem is reported once until it's fixed. Works while Rigview \
                          is open or in the tray.",
                     );
                 },
             );
+            s.alerts = on;
         });
 
         if !has_tray {
@@ -470,6 +547,25 @@ mod tests {
             };
             assert_eq!(s.zoom(), opens, "saved {saved}");
         }
+    }
+
+    #[test]
+    fn alert_limits_come_from_settings_and_a_broken_save_gets_the_defaults() {
+        let d = Settings::default();
+        assert_eq!(d.limits(), Limits::default());
+        let mine = Settings {
+            hot_limit: 80.0,
+            full_limit: 10.0,
+            ..Default::default()
+        };
+        assert_eq!(mine.limits().hot, 80.0);
+        assert!((mine.limits().full - 0.10).abs() < 1e-6);
+        let broken = Settings {
+            hot_limit: -5.0,
+            full_limit: f32::NAN,
+            ..Default::default()
+        };
+        assert_eq!(broken.limits(), Limits::default());
     }
 
     #[test]

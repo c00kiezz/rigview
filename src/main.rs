@@ -197,7 +197,7 @@ impl eframe::App for App {
                     Page::Health => self.health.ui(ui),
                     Page::Tweaks => self.tweaks.ui(ui),
                     Page::Actions => self.actions.ui(ui),
-                    Page::Settings => self.settings.ui(ui, self.tray.is_some()),
+                    Page::Settings => self.settings.ui(ui, self.tray.as_ref()),
                 }
             });
     }
@@ -272,7 +272,8 @@ fn main() -> eframe::Result {
             let tray = hwnd.and_then(tray::Tray::new);
             let sensors = sensors::Sensors::start();
             if let Some(t) = &tray {
-                alerts::watch(sensors.clone(), t.notifier(), settings.alerts_on.clone());
+                t.set_hotkey(settings.settings.hotkey);
+                alerts::watch(sensors.clone(), t.notifier(), settings.alerts.clone());
             }
             let history = history::History::start(
                 cc.storage
