@@ -42,7 +42,13 @@ Rigview runs on Windows 10 and 11.
   - [x] Mica background, custom title bar and Windows 11 side rail
   - [x] Setting rows, live tiles and motion
   - [x] Every page redone, starting with Home
-- [ ] **v0.11:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
+- [x] **v0.11:** Make it yours: set Rigview up the way you like
+  - [x] Accent color, text size, compact layout and reduce motion
+  - [x] Show, hide and reorder pages and Home tiles, and pick the start page
+  - [x] Customize Quick actions: hide Windows buttons, rename, reorder and pick icons for yours
+  - [x] Your own alert limits and shortcut
+  - [x] Profiles you can switch between, export and import
+- [ ] **v0.12:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
 
 Windows comes first. The code keeps Windows-only parts separate so other platforms can be added.
