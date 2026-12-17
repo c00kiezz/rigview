@@ -117,6 +117,14 @@ pub struct Action {
     pub icon: String,
 }
 
+/// Your buttons and the Windows buttons' order, as a profile keeps them.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Buttons {
+    pub custom: Vec<Action>,
+    pub built_in: Vec<Entry>,
+}
+
 /// Saved between runs by eframe: your buttons and which Windows buttons show.
 #[derive(Serialize, Deserialize, Default)]
 pub struct Actions {
@@ -144,6 +152,20 @@ pub struct Actions {
 }
 
 impl Actions {
+    pub fn buttons(&self) -> Buttons {
+        Buttons {
+            custom: self.custom.clone(),
+            built_in: self.built_in.clone(),
+        }
+    }
+
+    pub fn set_buttons(&mut self, b: Buttons) {
+        self.custom = b.custom;
+        self.built_in = b.built_in;
+        self.editing = None;
+        layout::clean::<BuiltIn>(&mut self.built_in);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         layout::clean::<BuiltIn>(&mut self.built_in);
         egui::ScrollArea::vertical().show(ui, |ui| {

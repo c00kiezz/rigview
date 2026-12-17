@@ -11,6 +11,7 @@ mod home;
 mod installed;
 mod junk;
 mod layout;
+mod profiles;
 mod reg;
 mod scan;
 mod sensors;
@@ -197,7 +198,12 @@ impl eframe::App for App {
                     Page::Health => self.health.ui(ui),
                     Page::Tweaks => self.tweaks.ui(ui),
                     Page::Actions => self.actions.ui(ui),
-                    Page::Settings => self.settings.ui(ui, self.tray.as_ref()),
+                    Page::Settings => {
+                        // Pages, alerts and profiles make it taller than the window.
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            self.settings.ui(ui, self.tray.as_ref(), &mut self.actions)
+                        });
+                    }
                 }
             });
     }
@@ -216,6 +222,7 @@ impl eframe::App for App {
         eframe::set_value(storage, eframe::APP_KEY, &self.actions);
         eframe::set_value(storage, "last_scanned", &self.storage.last_scanned);
         eframe::set_value(storage, "settings", &self.settings.settings);
+        eframe::set_value(storage, "profiles", &self.settings.profiles);
         eframe::set_value(storage, "history", &self.health.history.samples());
     }
 }
@@ -259,7 +266,11 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx, settings.feel());
             cc.egui_ctx.set_zoom_factor(settings.zoom());
             cc.egui_ctx.set_theme(settings.theme);
-            let settings = settings::SettingsPage::new(settings);
+            let profiles = cc
+                .storage
+                .and_then(|s| eframe::get_value(s, "profiles"))
+                .unwrap_or_default();
+            let settings = settings::SettingsPage::new(settings, profiles);
             let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
                 Ok(RawWindowHandle::Win32(w)) => {
                     Some(windows::Win32::Foundation::HWND(w.hwnd.get() as _))
