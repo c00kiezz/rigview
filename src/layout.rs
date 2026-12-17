@@ -184,7 +184,7 @@ impl Default for Layout {
 
 /// Drops names `T` doesn't know and repeats, adds the ones missing at the end, shown, and
 /// shows the locked ones.
-fn clean<T: Item>(entries: &mut Vec<Entry>) {
+pub fn clean<T: Item>(entries: &mut Vec<Entry>) {
     let mut seen = Vec::new();
     entries.retain(|e| match T::from_key(&e.key) {
         Some(item) if !seen.contains(&item) => {
@@ -316,7 +316,7 @@ impl Layout {
 }
 
 /// A row per entry: its icon and name, then move up, move down, and a show switch.
-fn edit<T: Item>(ui: &mut egui::Ui, entries: &mut [Entry]) {
+pub fn edit<T: Item>(ui: &mut egui::Ui, entries: &mut [Entry]) {
     let n = entries.len();
     let mut swap = None;
     for (i, e) in entries.iter_mut().enumerate() {

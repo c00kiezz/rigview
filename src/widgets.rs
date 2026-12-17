@@ -100,6 +100,30 @@ fn focus_ring(ui: &Ui, r: &Response, radius: u8) {
     }
 }
 
+/// A page title with a Customize button on the right that turns into Done. Returns whether
+/// the page is being customized; that lasts until Done or the app closes.
+pub fn customize_title(ui: &mut Ui, title: &str) -> bool {
+    let id = Id::unique(("customizing", title));
+    let mut on = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.heading(title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let label = if on {
+                format!("{}  Done", egui_phosphor::regular::CHECK)
+            } else {
+                format!("{}  Customize", egui_phosphor::regular::PENCIL_SIMPLE)
+            };
+            if ui.button(label).clicked() {
+                on = !on;
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(id, on));
+    ui.add_space(8.0);
+    on
+}
+
 /// A titled group of rows, 4px apart, with room above it.
 pub fn group(ui: &mut Ui, title: &str, rows: impl FnOnce(&mut Ui)) {
     ui.add_space(if crate::theme::compact() { 8.0 } else { 16.0 });

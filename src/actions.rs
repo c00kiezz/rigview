@@ -6,6 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
 use crate::junk::{self, Found};
+use crate::layout::{self, Entry, Item};
 use crate::scan::human;
 use crate::{theme, widgets};
 
@@ -57,16 +58,75 @@ const BUILT_IN: [(&str, &str, &str, &str); 7] = [
     ),
 ];
 
-#[derive(Serialize, Deserialize, Clone)]
+/// One of the Windows buttons, by its place in `BUILT_IN`, so Customize can show, hide and
+/// move it like a page. Saved by its target.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BuiltIn(usize);
+
+impl Item for BuiltIn {
+    const ALL: &'static [BuiltIn] = &[
+        BuiltIn(0),
+        BuiltIn(1),
+        BuiltIn(2),
+        BuiltIn(3),
+        BuiltIn(4),
+        BuiltIn(5),
+        BuiltIn(6),
+    ];
+    fn key(self) -> &'static str {
+        BUILT_IN[self.0].3
+    }
+    fn icon(self) -> &'static str {
+        BUILT_IN[self.0].0
+    }
+    fn name(self) -> &'static str {
+        BUILT_IN[self.0].1
+    }
+}
+
+/// Icons to pick for your own buttons, saved by name. The first is the default.
+const ICONS: [(&str, &str); 12] = [
+    ("squares", icon::SQUARES_FOUR),
+    ("app", icon::APP_WINDOW),
+    ("folder", icon::FOLDER),
+    ("globe", icon::GLOBE),
+    ("game", icon::GAME_CONTROLLER),
+    ("code", icon::CODE),
+    ("music", icon::MUSIC_NOTE),
+    ("video", icon::FILM_STRIP),
+    ("chat", icon::CHAT_CIRCLE),
+    ("mail", icon::ENVELOPE),
+    ("document", icon::FILE_TEXT),
+    ("star", icon::STAR),
+];
+
+fn glyph(name: &str) -> &'static str {
+    ICONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or(&ICONS[0])
+        .1
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Action {
     pub label: String,
     pub target: String,
+    /// A name from `ICONS`; older saves have none and get the first.
+    #[serde(default)]
+    pub icon: String,
 }
 
-/// Saved between runs by eframe; only `custom` is kept.
+/// Saved between runs by eframe: your buttons and which Windows buttons show.
 #[derive(Serialize, Deserialize, Default)]
 pub struct Actions {
     pub custom: Vec<Action>,
+    /// The Windows buttons in their order, and whether each shows.
+    #[serde(default)]
+    pub built_in: Vec<Entry>,
+    /// The button being edited, and its name and target so far.
+    #[serde(skip)]
+    editing: Option<(usize, String, String)>,
     #[serde(skip)]
     new_label: String,
     #[serde(skip)]
@@ -85,19 +145,37 @@ pub struct Actions {
 
 impl Actions {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        layout::clean::<BuiltIn>(&mut self.built_in);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            theme::page_title(ui, "Quick actions");
+            let customizing = widgets::customize_title(ui, "Quick actions");
             if !self.status.is_empty() {
                 ui.label(&self.status);
             }
-            self.free_space(ui);
+            if !customizing {
+                self.free_space(ui);
+            }
             widgets::group(ui, "Windows", |ui| {
+                if customizing {
+                    layout::edit::<BuiltIn>(ui, &mut self.built_in);
+                    return;
+                }
+                let shown: Vec<usize> = self
+                    .built_in
+                    .iter()
+                    .filter(|e| e.shown)
+                    .filter_map(|e| BuiltIn::from_key(&e.key))
+                    .map(|b| b.0)
+                    .collect();
+                if shown.is_empty() {
+                    ui.weak("All hidden. Show them again with Customize.");
+                }
                 let columns = if ui.available_width() >= 560.0 { 2 } else { 1 };
-                for chunk in BUILT_IN.chunks(columns) {
+                for chunk in shown.chunks(columns) {
                     ui.columns(columns, |cols| {
-                        for (ui, (glyph, label, hint, target)) in cols.iter_mut().zip(chunk) {
-                            if widgets::link(ui, *glyph, label, hint, |_| {}).clicked() {
-                                if *target == EMPTY_BIN {
+                        for (ui, &i) in cols.iter_mut().zip(chunk) {
+                            let (glyph, label, hint, target) = BUILT_IN[i];
+                            if widgets::link(ui, glyph, label, hint, |_| {}).clicked() {
+                                if target == EMPTY_BIN {
                                     self.confirm_empty_bin = true;
                                 } else {
                                     self.run(target);
@@ -107,7 +185,7 @@ impl Actions {
                     });
                 }
             });
-            self.your_buttons(ui);
+            self.your_buttons(ui, customizing);
         });
 
         if self.confirm_empty_bin {
@@ -133,11 +211,89 @@ impl Actions {
         }
     }
 
-    fn your_buttons(&mut self, ui: &mut egui::Ui) {
+    fn your_buttons(&mut self, ui: &mut egui::Ui, customizing: bool) {
         widgets::group(ui, "Your buttons", |ui| {
             let mut remove = None;
-            for (i, a) in self.custom.clone().iter().enumerate() {
-                let r = widgets::link(ui, icon::SQUARES_FOUR, &a.label, &a.target, |ui| {
+            let mut swap = None;
+            let n = self.custom.len();
+            for i in 0..n {
+                if let Some((at, label, target)) = &mut self.editing
+                    && *at == i
+                {
+                    let mut done = None;
+                    widgets::row(ui, icon::PENCIL_SIMPLE, "Edit button", "", |ui| {
+                        let ready = !label.trim().is_empty() && !target.trim().is_empty();
+                        if theme::primary(ui, ready, "Save").clicked() {
+                            done = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            done = Some(false);
+                        }
+                        ui.add(egui::TextEdit::singleline(target).desired_width(220.0));
+                        ui.add(egui::TextEdit::singleline(label).desired_width(120.0));
+                    });
+                    match done {
+                        Some(true) => {
+                            let (_, label, target) = self.editing.take().unwrap();
+                            self.custom[i].label = label.trim().into();
+                            self.custom[i].target = target.trim().into();
+                        }
+                        Some(false) => self.editing = None,
+                        None => {}
+                    }
+                    continue;
+                }
+                let a = self.custom[i].clone();
+                if customizing {
+                    widgets::row(ui, glyph(&a.icon), &a.label, &a.target, |ui| {
+                        if ui
+                            .small_button(icon::X)
+                            .on_hover_text(format!("Remove {}", a.label))
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                        if ui
+                            .small_button(icon::PENCIL_SIMPLE)
+                            .on_hover_text("Rename or change what it opens")
+                            .clicked()
+                        {
+                            self.editing = Some((i, a.label.clone(), a.target.clone()));
+                        }
+                        egui::ComboBox::from_id_salt(("icon", i))
+                            .width(40.0)
+                            .selected_text(glyph(&a.icon))
+                            .show_ui(ui, |ui| {
+                                for (name, g) in ICONS {
+                                    if ui.selectable_label(glyph(&a.icon) == g, g).clicked() {
+                                        self.custom[i].icon = name.into();
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("Icon");
+                        ui.add_space(8.0);
+                        if ui
+                            .add_enabled(
+                                i + 1 < n,
+                                egui::Button::new(icon::ARROW_DOWN).frame(false),
+                            )
+                            .on_hover_text("Move down")
+                            .clicked()
+                        {
+                            swap = Some((i, i + 1));
+                        }
+                        if ui
+                            .add_enabled(i > 0, egui::Button::new(icon::ARROW_UP).frame(false))
+                            .on_hover_text("Move up")
+                            .clicked()
+                        {
+                            swap = Some((i - 1, i));
+                        }
+                    });
+                    continue;
+                }
+                let r = widgets::link(ui, glyph(&a.icon), &a.label, &a.target, |ui| {
                     if ui
                         .small_button(icon::X)
                         .on_hover_text(format!("Remove {}", a.label))
@@ -150,8 +306,12 @@ impl Actions {
                     self.run(&a.target);
                 }
             }
+            if let Some((a, b)) = swap {
+                self.custom.swap(a, b);
+            }
             if let Some(i) = remove {
                 self.custom.remove(i);
+                self.editing = None;
             }
             widgets::row(
                 ui,
@@ -165,6 +325,7 @@ impl Actions {
                         self.custom.push(Action {
                             label: std::mem::take(&mut self.new_label).trim().into(),
                             target: std::mem::take(&mut self.new_target).trim().into(),
+                            icon: ICONS[0].0.into(),
                         });
                     }
                     ui.add(
@@ -260,5 +421,28 @@ impl Actions {
         if let Err(e) = crate::open(target) {
             self.status = format!("Couldn't open {target}: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_windows_button_has_its_own_saved_name() {
+        assert_eq!(BuiltIn::ALL.len(), BUILT_IN.len());
+        for (i, b) in BuiltIn::ALL.iter().enumerate() {
+            assert_eq!(b.0, i);
+            assert_eq!(BuiltIn::from_key(b.key()), Some(*b));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_unknown_icon_gets_the_default() {
+        assert_eq!(glyph(""), ICONS[0].1);
+        assert_eq!(glyph("no such icon"), ICONS[0].1);
+        assert_eq!(glyph("folder"), icon::FOLDER);
+        let names: std::collections::HashSet<_> = ICONS.iter().map(|i| i.0).collect();
+        assert_eq!(names.len(), ICONS.len());
     }
 }
