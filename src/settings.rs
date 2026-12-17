@@ -7,15 +7,17 @@ use eframe::egui::{self, ThemePreference};
 use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
+use crate::actions::Actions;
 use crate::alerts::{self, Limits};
 use crate::layout::Layout;
+use crate::profiles::{Ask, Profile, Profiles};
 use crate::startup;
 use crate::theme::{self, Accent, Feel, Look, card};
 use crate::tray::{self, Hotkey, Tray};
 use crate::widgets;
 
 /// Saved between runs. Start with Windows isn't here: Windows' own list is the truth for that.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
     pub look: Look,
@@ -107,13 +109,15 @@ pub struct SettingsPage {
     pub settings: Settings,
     /// Read by the alerts thread.
     pub alerts: Arc<alerts::Config>,
+    pub profiles: Profiles,
     starts: bool,
     status: String,
 }
 
 impl SettingsPage {
-    pub fn new(settings: Settings) -> Self {
+    pub fn new(settings: Settings, profiles: Profiles) -> Self {
         Self {
+            profiles,
             alerts: Arc::new(alerts::Config::new(settings.alerts, settings.limits())),
             settings,
             starts: startup::rigview_starts(),
@@ -121,7 +125,29 @@ impl SettingsPage {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, tray: Option<&Tray>) {
+    /// Switches to a saved setup: its look, layout, alerts, shortcut and buttons.
+    fn use_profile(
+        &mut self,
+        ctx: &egui::Context,
+        tray: Option<&Tray>,
+        p: Profile,
+        actions: &mut Actions,
+    ) {
+        let mut s = p.settings;
+        s.layout.clean();
+        theme::apply(ctx, s.feel());
+        ctx.set_zoom_factor(s.zoom());
+        ctx.set_theme(s.theme);
+        self.alerts.on.store(s.alerts, Ordering::Relaxed);
+        self.alerts.set_limits(s.limits());
+        if let Some(t) = tray {
+            t.set_hotkey(s.hotkey);
+        }
+        self.settings = s;
+        actions.set_buttons(p.buttons);
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, tray: Option<&Tray>, actions: &mut Actions) {
         let has_tray = tray.is_some();
         theme::page_title(ui, "Settings");
         let s = &mut self.settings;
@@ -394,6 +420,18 @@ impl SettingsPage {
                 "{}  The tray icon couldn't be created, so the tray and alerts are unavailable.",
                 icon::WARNING
             ));
+        }
+
+        let current = {
+            let (settings, buttons) = (self.settings.clone(), actions.buttons());
+            move || Profile {
+                name: String::new(),
+                settings: settings.clone(),
+                buttons: buttons.clone(),
+            }
+        };
+        if let Some(Ask::Use(p)) = self.profiles.ui(ui, current) {
+            self.use_profile(ui.ctx(), tray, *p, actions);
         }
     }
 }
