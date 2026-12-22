@@ -86,8 +86,16 @@ impl Kind {
         )
     }
 
-    /// The smallest size that still reads, in cells.
+    /// The narrowest and lowest it can be made, in cells. It always keeps two cells or more.
     pub fn min(self) -> (u8, u8) {
+        match self {
+            Kind::Busiest | Kind::Actions => (2, 1),
+            _ => (1, 1),
+        }
+    }
+
+    /// The smallest it gets when another tile pushes it aside.
+    fn roomy(self) -> (u8, u8) {
         if self.live() || self == Kind::Restart {
             (2, 2)
         } else {
@@ -181,6 +189,7 @@ impl Tile {
         let (w, h) = self.kind.min();
         self.w >= w
             && self.h >= h
+            && self.w as u16 * self.h as u16 >= 2
             && self.x.saturating_add(self.w) <= COLS
             && self.y.saturating_add(self.h) <= ROWS
     }
@@ -329,11 +338,13 @@ pub fn trade(tiles: &[Tile], held: Tile, x: f32, y: f32) -> Option<Vec<Tile>> {
     })
 }
 
-/// The largest free place for `t`, up to its own size, nearest to where it is.
+/// The largest free place for `t`, up to its own size, nearest to where it is. Only someone
+/// resizing a tile makes it really small.
 fn free_spot(tiles: &[Tile], t: Tile) -> Option<Tile> {
-    let (min_w, min_h) = t.kind.min();
-    let mut sizes: Vec<(u8, u8)> = (min_w..=t.w.max(min_w))
-        .flat_map(|w| (min_h..=t.h.max(min_h)).map(move |h| (w, h)))
+    let (min_w, min_h) = t.kind.roomy();
+    let (min_w, min_h) = (min_w.min(t.w), min_h.min(t.h));
+    let mut sizes: Vec<(u8, u8)> = (min_w..=t.w)
+        .flat_map(|w| (min_h..=t.h).map(move |h| (w, h)))
         .collect();
     sizes.sort_by_key(|&(w, h)| std::cmp::Reverse(w * h));
     sizes.into_iter().find_map(|(w, h)| {
@@ -660,6 +671,21 @@ mod tests {
         let after = settle(&tiles, held).unwrap();
         assert_eq!((after[0].x, after[0].y, after[0].w), (0, 2, 3));
         assert_eq!((after[1].x, after[1].y), (0, 0));
+    }
+
+    #[test]
+    fn a_tile_shrinks_to_two_cells_but_only_when_asked() {
+        for kind in Kind::ALL {
+            assert!(Tile::new(kind).at(0, 0, 2, 1).fits(), "{kind:?}");
+            assert!(!Tile::new(kind).at(0, 0, 1, 1).fits(), "{kind:?}");
+        }
+        assert!(Tile::new(Kind::Drives).at(0, 0, 1, 2).fits());
+        // One free cell pair isn't room enough for a tile that was bigger.
+        let small = Tile::new(Kind::Restart).at(0, 0, 2, 1);
+        let wall = Tile::new(Kind::Drives).at(0, 1, 12, 7);
+        let rest = Tile::new(Kind::Status).at(4, 0, 8, 1);
+        assert_eq!(free_spot(&[wall, rest], Tile::new(Kind::Memory)), None);
+        assert!(free_spot(&[wall, rest], small).is_some());
     }
 
     #[test]
