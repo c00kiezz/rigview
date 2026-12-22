@@ -2,7 +2,7 @@
 
 A fast, open-source control panel for your PC: live system stats, disk usage, file search and cleanup, in one lightweight native app written in Rust.
 
-![Rigview's Home page: live CPU, memory, GPU and network charts, free space per drive and GPU temperature](docs/home.png)
+![Rigview's Home page: softly lit tiles with processor and memory use, temperatures, drives, network and quick actions](docs/home.png)
 
 ## Download
 
@@ -16,13 +16,16 @@ Rigview runs on Windows 10 and 11.
 
 | Page | What it does |
 |------|--------------|
-| **Home** | Live CPU, memory, GPU and network charts, the busiest apps, free space per drive, and GPU temperature (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running). **Customize** picks which tiles show and in what order |
+| **Home** | A mosaic of live tiles: processor, memory, graphics, network, drives, temperatures (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running), the busiest apps, quick actions, status and last restart |
+| **Customize** (on Home) | Change Home while you look at it. Start from one of six setups, or drag, resize, add and remove tiles on a grid that keeps everything tidy. Show a tile as a number, graph, ring, bars or fill. Five sliders set the shape, spacing, color strength, number size and see-through, and there are five color sets, your own colors, or your theme's. The same panel holds the Windows quick actions, warning limits, themes, accent color, text size, compact layout, reduce motion and which pages show. Undo takes back any change to Home, and you can save your setups under a name and export them to a file for another PC |
 | **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, size, date and type, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
 | **Apps** | What's running grouped by app, with End task; switch startup apps on and off; every installed app with its size and Uninstall; and app updates in one click |
 | **Health** | Whether your drives are healthy and your battery is worn, how long since the last restart, Windows updates waiting or needing a restart, and CPU, memory and temperature over the last 24 hours |
 | **Tweaks** | Switch off Windows' tips, ads, tracking, web search, Copilot and Recall; tidy the taskbar and File Explorer; small speed-ups for gaming; pick a power plan; keep the PC awake; remove preinstalled apps. An **Advanced** tab adds in-depth speed tweaks (background services, search indexing, GPU scheduling, game priority, Memory integrity, animations, faster shut down) that each say what they cost and how risky they are, plus a restore point button. Every switch can be undone |
-| **Quick actions** | Free up space in one click (temporary files, crash reports, browser and shader caches), one click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites. **Customize** hides or reorders the Windows buttons and lets you rename, re-point, reorder and pick an icon for your own |
-| **Settings** | Four themes (Windows, Graphite, Midnight, Sand), each in light and dark, with your pick of accent color, text size, a compact layout and reduce motion; show, hide and reorder pages and pick the page Rigview opens on; start with Windows, keep running in the tray, a notification when a drive is almost full or a CPU or GPU runs very hot (you set the limits), and a shortcut (Ctrl+Alt+R unless you pick another) to bring Rigview up from anywhere. **Profiles** save your whole setup under a name (like Gaming or Work) to switch between, and export it to a file for another PC |
+| **Quick actions** | Free up space in one click (temporary files, crash reports, browser and shader caches), one click to Windows settings (Wi-Fi, sound, power, display, apps), plus your own buttons for apps, folders and websites. Hide or reorder the Windows buttons, and rename, re-point, reorder and pick an icon for your own |
+| **Settings** | Start with Windows, keep running in the tray, and a shortcut (Ctrl+Alt+R unless you pick another) to bring Rigview up from anywhere |
+
+![Customizing Home: setups, mood sliders and colors beside the live tiles](docs/customize.png)
 
 ![Rigview's Storage page: the Windows folder broken down by size](docs/storage.png)
 
@@ -48,7 +51,11 @@ Rigview runs on Windows 10 and 11.
   - [x] Customize Quick actions: hide Windows buttons, rename, reorder and pick icons for yours
   - [x] Your own alert limits and shortcut
   - [x] Profiles you can switch between, export and import
-- [ ] **v0.12:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
+- [x] **v0.12:** Mosaic: a new Home you shape yourself
+  - [x] Tiles you drag, resize, add and remove on a tidy grid, with undo
+  - [x] Six ready-made setups, five color sets, five tile styles and mood sliders
+  - [x] One Customize panel for the look, tiles, buttons, warnings, themes, pages and saved setups
+- [ ] **v0.13:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
 - [ ] Later: macOS and Linux
 
 Windows comes first. The code keeps Windows-only parts separate so other platforms can be added.

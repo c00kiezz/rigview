@@ -5,12 +5,15 @@ mod actions;
 mod alerts;
 mod app_icon;
 mod apps;
+mod board;
+mod customize;
 mod health;
 mod history;
 mod home;
 mod installed;
 mod junk;
 mod layout;
+mod mosaic;
 mod profiles;
 mod reg;
 mod scan;
@@ -134,9 +137,11 @@ impl eframe::App for App {
         // Like Windows 11's own apps: names beside the icons on a wide window, icons only on a narrow one.
         let wide = ui.ctx().content_rect().width() >= 1008.0;
         let time = ui.style().animation_time;
+        // Customizing Home needs the width more than the names do.
+        let customizing = self.page == Page::Home && self.home.editor.on;
         let open = ui
             .ctx()
-            .animate_bool_with_time(Id::unique("rail"), wide, time);
+            .animate_bool_with_time(Id::unique("rail"), wide && !customizing, time);
         egui::Panel::left("nav")
             .resizable(false)
             .show_separator_line(false)
@@ -148,7 +153,7 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                // Pages picked in Settings, in their order.
+                // Pages picked in Customize, in their order.
                 let pages: Vec<Page> = self.settings.settings.layout.pages().collect();
                 let mut pill_y = None;
                 for page in pages {
@@ -172,12 +177,18 @@ impl eframe::App for App {
                     ui.painter().rect_filled(pill, 1.5, p.accent);
                 }
             });
-        let content_frame = egui::Frame::new().fill(bg).inner_margin(egui::Margin {
-            left: 24,
-            right: 24,
-            top: 8,
-            bottom: 24,
-        });
+        // Home's tiles run to the window's edges.
+        let margin = if self.page == Page::Home {
+            egui::Margin::ZERO
+        } else {
+            egui::Margin {
+                left: 24,
+                right: 24,
+                top: 8,
+                bottom: 24,
+            }
+        };
+        let content_frame = egui::Frame::new().fill(bg).inner_margin(margin);
         egui::CentralPanel::default()
             .frame(content_frame)
             .show(ui, |ui| {
@@ -188,8 +199,12 @@ impl eframe::App for App {
                 ui.add_space((1.0 - t) * 12.0);
                 match self.page {
                     Page::Home => {
-                        if self.home.ui(ui, &mut self.settings.settings.layout) {
-                            self.page = Page::Health;
+                        let tray = self.tray.as_ref();
+                        let go = self
+                            .home
+                            .ui(ui, &mut self.settings, tray, &mut self.actions);
+                        if let Some(page) = go {
+                            self.page = page;
                             self.visits += 1;
                         }
                     }
@@ -199,10 +214,14 @@ impl eframe::App for App {
                     Page::Tweaks => self.tweaks.ui(ui),
                     Page::Actions => self.actions.ui(ui),
                     Page::Settings => {
-                        // Pages, alerts and profiles make it taller than the window.
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            self.settings.ui(ui, self.tray.as_ref(), &mut self.actions)
-                        });
+                        let customize = egui::ScrollArea::vertical()
+                            .show(ui, |ui| self.settings.ui(ui, self.tray.as_ref()))
+                            .inner;
+                        if customize {
+                            self.home.editor.open();
+                            self.page = Page::Home;
+                            self.visits += 1;
+                        }
                     }
                 }
             });
@@ -253,15 +272,16 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             // eframe loads the last run's egui memory even when it no longer saves it.
             cc.egui_ctx.memory_mut(|m| *m = egui::Memory::default());
-            let actions = cc
+            let mut actions: actions::Actions = cc
                 .storage
                 .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
                 .unwrap_or_default();
+            actions.clean();
             let mut settings: settings::Settings = cc
                 .storage
                 .and_then(|s| eframe::get_value(s, "settings"))
                 .unwrap_or_default();
-            settings.layout.clean();
+            settings.clean();
             let start = settings.layout.start();
             theme::apply(&cc.egui_ctx, settings.feel());
             cc.egui_ctx.set_zoom_factor(settings.zoom());

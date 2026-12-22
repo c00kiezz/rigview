@@ -1,4 +1,5 @@
-//! The Settings page: theme, start with Windows, tray and alerts.
+//! What Rigview saves, the Settings page (start with Windows, tray and shortcut), and the
+//! Customize panel's groups for the app's look and warnings.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -9,10 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::Actions;
 use crate::alerts::{self, Limits};
+use crate::customize::title;
 use crate::layout::Layout;
+use crate::mosaic::Mosaic;
 use crate::profiles::{Ask, Profile, Profiles};
 use crate::startup;
-use crate::theme::{self, Accent, Feel, Look, card};
+use crate::theme::{self, Accent, Feel, Look};
 use crate::tray::{self, Hotkey, Tray};
 use crate::widgets;
 
@@ -29,8 +32,10 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub close_to_tray: bool,
     pub alerts: bool,
-    /// Which pages and Home tiles show, and in what order.
+    /// Which pages show, and in what order.
     pub layout: Layout,
+    /// Home's tiles and their look.
+    pub mosaic: Mosaic,
     /// °C at which a CPU or GPU counts as hot.
     pub hot_limit: f32,
     /// Percent free under which a drive counts as almost full.
@@ -50,6 +55,7 @@ impl Default for Settings {
             close_to_tray: false,
             alerts: true,
             layout: Layout::default(),
+            mosaic: Mosaic::default(),
             hot_limit: Limits::default().hot,
             full_limit: Limits::default().full as f32 * 100.0,
             hotkey: Hotkey::default(),
@@ -95,6 +101,12 @@ impl Settings {
         }
     }
 
+    /// Makes loaded settings safe to use. Call after loading.
+    pub fn clean(&mut self) {
+        self.layout.clean();
+        self.mosaic.clean();
+    }
+
     /// Back to how Rigview looks out of the box. The theme and mode stay.
     fn reset_feel(&mut self) {
         let d = Settings::default();
@@ -125,7 +137,7 @@ impl SettingsPage {
         }
     }
 
-    /// Switches to a saved setup: its look, layout, alerts, shortcut and buttons.
+    /// Switches to a saved setup: its look, Home, pages, alerts, shortcut and buttons.
     fn use_profile(
         &mut self,
         ctx: &egui::Context,
@@ -134,7 +146,7 @@ impl SettingsPage {
         actions: &mut Actions,
     ) {
         let mut s = p.settings;
-        s.layout.clean();
+        s.clean();
         theme::apply(ctx, s.feel());
         ctx.set_zoom_factor(s.zoom());
         ctx.set_theme(s.theme);
@@ -147,145 +159,19 @@ impl SettingsPage {
         actions.set_buttons(p.buttons);
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, tray: Option<&Tray>, actions: &mut Actions) {
+    /// Draws Settings. Returns true when Customize was asked for.
+    pub fn ui(&mut self, ui: &mut egui::Ui, tray: Option<&Tray>) -> bool {
         let has_tray = tray.is_some();
         theme::page_title(ui, "Settings");
+        let customize = widgets::link(
+            ui,
+            icon::PALETTE,
+            "Customize Rigview",
+            "Setups, tiles, colors, theme, text size, pages, buttons and warnings",
+            |_| {},
+        )
+        .clicked();
         let s = &mut self.settings;
-
-        widgets::group(ui, "Appearance", |ui| {
-            let mut restyle = false;
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    for look in Look::ALL {
-                        if look_card(ui, look, s.accent, s.look == look).clicked() && s.look != look
-                        {
-                            s.look = look;
-                            restyle = true;
-                        }
-                    }
-                });
-            });
-            widgets::row(
-                ui,
-                icon::CIRCLE_HALF,
-                "Mode",
-                "Dark or light, or whatever Windows uses",
-                |ui| {
-                    // Right to left, so the last button comes first.
-                    for (pref, name) in [
-                        (ThemePreference::Light, "Light"),
-                        (ThemePreference::Dark, "Dark"),
-                        (ThemePreference::System, "Match Windows"),
-                    ] {
-                        if ui
-                            .add(egui::Button::selectable(s.theme == pref, name))
-                            .clicked()
-                        {
-                            s.theme = pref;
-                            ui.ctx().set_theme(pref);
-                        }
-                    }
-                },
-            );
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                theme::caption(ui, icon::PALETTE, "Accent color");
-                ui.weak("Buttons, switches and charts. Each color is checked to read well on every theme.");
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for accent in Accent::ALL {
-                        if accent_chip(ui, s.look, accent, s.accent == accent).clicked()
-                            && s.accent != accent
-                        {
-                            s.accent = accent;
-                            restyle = true;
-                        }
-                    }
-                });
-            });
-            widgets::row(
-                ui,
-                icon::TEXT_AA,
-                "Text size",
-                "Makes everything bigger or smaller. Ctrl+plus and Ctrl+minus work too.",
-                |ui| {
-                    // Zooming while dragging would move the slider out from under the pointer,
-                    // so the dragged value waits here until the pointer lets go.
-                    let id = egui::Id::unique("text size while dragging");
-                    let mut percent = ui
-                        .data(|d| d.get_temp::<f32>(id))
-                        .unwrap_or_else(|| (ui.ctx().zoom_factor() * 100.0).round());
-                    let r = ui.add(
-                        egui::Slider::new(
-                            &mut percent,
-                            TEXT_SIZES.start() * 100.0..=TEXT_SIZES.end() * 100.0,
-                        )
-                        .step_by(5.0)
-                        .suffix("%"),
-                    );
-                    if r.dragged() {
-                        ui.data_mut(|d| d.insert_temp(id, percent));
-                    } else {
-                        ui.data_mut(|d| d.remove::<f32>(id));
-                        if r.changed() || r.drag_stopped() {
-                            s.text_size = percent / 100.0;
-                            ui.ctx().set_zoom_factor(s.text_size);
-                        }
-                    }
-                },
-            );
-            widgets::row(
-                ui,
-                icon::ROWS,
-                "Compact layout",
-                "Less space around rows and cards, so more fits on screen",
-                |ui| {
-                    restyle |= ui
-                        .add(widgets::toggle(&mut s.compact, "Compact layout"))
-                        .changed();
-                },
-            );
-            let motion_hint = if crate::window::animations() {
-                "No fading or sliding when you change pages or open panels"
-            } else {
-                "Already off: Windows' animation effects are off"
-            };
-            widgets::row(ui, icon::SNEAKER_MOVE, "Reduce motion", motion_hint, |ui| {
-                restyle |= ui
-                    .add(widgets::toggle(&mut s.reduce_motion, "Reduce motion"))
-                    .changed();
-            });
-            widgets::row(
-                ui,
-                icon::ARROW_COUNTER_CLOCKWISE,
-                "Reset appearance",
-                "Accent, text size, layout and motion go back to how they started",
-                |ui| {
-                    let d = Settings::default();
-                    let changed = s.accent != d.accent
-                        || ui.ctx().zoom_factor() != d.text_size
-                        || s.compact != d.compact
-                        || s.reduce_motion != d.reduce_motion;
-                    if ui
-                        .add_enabled(changed, egui::Button::new("Reset"))
-                        .clicked()
-                    {
-                        s.reset_feel();
-                        ui.ctx().set_zoom_factor(s.text_size);
-                        restyle = true;
-                    }
-                },
-            );
-            if restyle {
-                theme::apply(ui.ctx(), s.feel());
-            }
-        });
-
-        widgets::group(ui, "Pages", |ui| {
-            s.layout.pages_ui(ui);
-            ui.weak("Hidden pages stay out of the side rail. Choose Home's tiles with Customize on Home.");
-        });
 
         widgets::group(ui, "Startup and tray", |ui| {
             let mut changed = false;
@@ -340,6 +226,10 @@ impl SettingsPage {
                             for c in tray::keys() {
                                 ui.selectable_value(&mut k.key, c, c.to_string());
                             }
+                        })
+                        .response
+                        .widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Shortcut key")
                         });
                     for (on, name) in [
                         (&mut k.win, "Win"),
@@ -359,81 +249,196 @@ impl SettingsPage {
             }
         });
 
-        widgets::group(ui, "Alerts", |ui| {
-            let config = &self.alerts;
-            let mut on = s.alerts;
-            widgets::expander(
-                ui,
-                icon::BELL,
-                "Warn me about problems",
-                "Full drives and hot parts",
-                |ui| {
-                    if ui
-                        .add_enabled(has_tray, widgets::toggle(&mut on, "Warn me about problems"))
-                        .changed()
-                    {
-                        config.on.store(on, Ordering::Relaxed);
-                    }
-                },
-                |ui| {
-                    ui.label("A Windows notification when a drive or part crosses these lines:");
-                    let before = (s.hot_limit, s.full_limit);
-                    ui.horizontal(|ui| {
-                        ui.label("A CPU or GPU reaches");
-                        ui.add(
-                            egui::Slider::new(&mut s.hot_limit, HOT_LIMITS)
-                                .step_by(1.0)
-                                .suffix(" °C"),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("A drive has less than");
-                        ui.add(
-                            egui::Slider::new(&mut s.full_limit, FULL_LIMITS)
-                                .step_by(1.0)
-                                .suffix("% free"),
-                        );
-                    });
-                    if before != (s.hot_limit, s.full_limit) {
-                        config.set_limits(s.limits());
-                    }
-                    let d = Settings::default();
-                    if (s.hot_limit, s.full_limit) != (d.hot_limit, d.full_limit)
-                        && ui.small_button("Back to 90 °C and 5%").clicked()
-                    {
-                        s.hot_limit = d.hot_limit;
-                        s.full_limit = d.full_limit;
-                        config.set_limits(s.limits());
-                    }
-                    ui.weak(
-                        "Each problem is reported once until it's fixed. Works while Rigview \
-                         is open or in the tray.",
-                    );
-                },
-            );
-            s.alerts = on;
-        });
-
         if !has_tray {
             ui.add_space(8.0);
             ui.label(format!(
-                "{}  The tray icon couldn't be created, so the tray and alerts are unavailable.",
+                "{}  The tray icon couldn't be created, so the tray and warnings are unavailable.",
                 icon::WARNING
             ));
         }
+        customize
+    }
 
-        let current = {
-            let (settings, buttons) = (self.settings.clone(), actions.buttons());
-            move || Profile {
-                name: String::new(),
-                settings: settings.clone(),
-                buttons: buttons.clone(),
+    /// Customize's App tab: the theme, mode, accent, text size, spacing and motion.
+    pub fn appearance_ui(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.settings;
+        let mut restyle = false;
+        title(ui, "Theme");
+        ui.horizontal_wrapped(|ui| {
+            let width = (ui.available_width() - 8.0) / 2.0;
+            for look in Look::ALL {
+                if look_card(ui, width, look, s.accent, s.look == look).clicked() && s.look != look
+                {
+                    s.look = look;
+                    restyle = true;
+                }
             }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (pref, name) in [
+                (ThemePreference::System, "Match Windows"),
+                (ThemePreference::Dark, "Dark"),
+                (ThemePreference::Light, "Light"),
+            ] {
+                if ui
+                    .add(egui::Button::selectable(s.theme == pref, name))
+                    .clicked()
+                {
+                    s.theme = pref;
+                    ui.ctx().set_theme(pref);
+                }
+            }
+        });
+
+        title(ui, "Accent color");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for accent in Accent::ALL {
+                if accent_chip(ui, s.look, accent, s.accent == accent).clicked()
+                    && s.accent != accent
+                {
+                    s.accent = accent;
+                    restyle = true;
+                }
+            }
+        });
+
+        title(ui, "Size and motion");
+        let size = ui
+            .label("Text size")
+            .on_hover_text("Ctrl+plus and Ctrl+minus work too");
+        ui.spacing_mut().slider_width = ui.available_width() - 80.0;
+        {
+            // Zooming while dragging would move the slider out from under the pointer,
+            // so the dragged value waits here until the pointer lets go.
+            let id = egui::Id::unique("text size while dragging");
+            let mut percent = ui
+                .data(|d| d.get_temp::<f32>(id))
+                .unwrap_or_else(|| (ui.ctx().zoom_factor() * 100.0).round());
+            let r = ui
+                .add(
+                    egui::Slider::new(
+                        &mut percent,
+                        TEXT_SIZES.start() * 100.0..=TEXT_SIZES.end() * 100.0,
+                    )
+                    .step_by(5.0)
+                    .max_decimals(0)
+                    .suffix("%"),
+                )
+                .labelled_by(size.id);
+            if r.dragged() {
+                ui.data_mut(|d| d.insert_temp(id, percent));
+            } else {
+                ui.data_mut(|d| d.remove::<f32>(id));
+                if r.changed() || r.drag_stopped() {
+                    s.text_size = percent / 100.0;
+                    ui.ctx().set_zoom_factor(s.text_size);
+                }
+            }
+        }
+        restyle |= switch(
+            ui,
+            "Compact layout",
+            "Less space around rows and cards, so more fits on screen",
+            &mut s.compact,
+        );
+        let motion_hint = if crate::window::animations() {
+            "No fading or sliding when you change pages or move tiles"
+        } else {
+            "Already off: Windows' animation effects are off"
+        };
+        restyle |= switch(ui, "Reduce motion", motion_hint, &mut s.reduce_motion);
+        let d = Settings::default();
+        let changed = s.accent != d.accent
+            || ui.ctx().zoom_factor() != d.text_size
+            || s.compact != d.compact
+            || s.reduce_motion != d.reduce_motion;
+        if changed && ui.button("Reset accent, size and motion").clicked() {
+            s.reset_feel();
+            ui.ctx().set_zoom_factor(s.text_size);
+            restyle = true;
+        }
+        if restyle {
+            theme::apply(ui.ctx(), s.feel());
+        }
+    }
+
+    /// Customize's Warnings tab.
+    pub fn warnings_ui(&mut self, ui: &mut egui::Ui, has_tray: bool) {
+        let s = &mut self.settings;
+        let config = &self.alerts;
+        ui.add_enabled_ui(has_tray, |ui| {
+            if switch(
+                ui,
+                "Warn me about problems",
+                "A Windows notification for full drives and hot parts",
+                &mut s.alerts,
+            ) {
+                config.on.store(s.alerts, Ordering::Relaxed);
+            }
+        });
+        let before = (s.hot_limit, s.full_limit);
+        ui.spacing_mut().slider_width = ui.available_width() - 80.0;
+        ui.add_enabled_ui(has_tray && s.alerts, |ui| {
+            ui.add_space(6.0);
+            let hot = ui.label("When a CPU or GPU reaches");
+            ui.add(
+                egui::Slider::new(&mut s.hot_limit, HOT_LIMITS)
+                    .step_by(1.0)
+                    .max_decimals(0)
+                    .suffix(" °C"),
+            )
+            .labelled_by(hot.id);
+            ui.add_space(6.0);
+            let full = ui.label("When a drive has less free than");
+            ui.add(
+                egui::Slider::new(&mut s.full_limit, FULL_LIMITS)
+                    .step_by(1.0)
+                    .max_decimals(0)
+                    .suffix("%"),
+            )
+            .labelled_by(full.id);
+        });
+        let d = Settings::default();
+        if (s.hot_limit, s.full_limit) != (d.hot_limit, d.full_limit)
+            && ui.button("Back to 90 °C and 5%").clicked()
+        {
+            s.hot_limit = d.hot_limit;
+            s.full_limit = d.full_limit;
+        }
+        if before != (s.hot_limit, s.full_limit) {
+            config.set_limits(s.limits());
+        }
+        let hint = "Each problem is reported once until it's fixed. Works while Rigview is open \
+                    or in the tray.";
+        ui.add(egui::Label::new(egui::RichText::new(hint).weak()).wrap());
+    }
+
+    /// Customize's list of saved setups.
+    pub fn setups_ui(&mut self, ui: &mut egui::Ui, tray: Option<&Tray>, actions: &mut Actions) {
+        let (settings, buttons) = (&self.settings, &*actions);
+        let current = || Profile {
+            name: String::new(),
+            settings: settings.clone(),
+            buttons: buttons.buttons(),
         };
         if let Some(Ask::Use(p)) = self.profiles.ui(ui, current) {
             self.use_profile(ui.ctx(), tray, *p, actions);
         }
     }
+}
+
+/// A named switch on one line, for the Customize panel. Returns whether it changed.
+fn switch(ui: &mut egui::Ui, name: &str, hint: &str, on: &mut bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(name).on_hover_text(hint);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(widgets::toggle(on, name)).changed()
+        })
+        .inner
+    })
+    .inner
 }
 
 /// An accent choice: a dot in its shade for the current mode, with its name on hover. The
@@ -489,10 +494,16 @@ fn accent_chip(ui: &mut egui::Ui, look: Look, accent: Accent, selected: bool) ->
 }
 
 /// A theme choice: its dark and light palettes side by side, then its name and font.
-fn look_card(ui: &mut egui::Ui, look: Look, accent: Accent, selected: bool) -> egui::Response {
+fn look_card(
+    ui: &mut egui::Ui,
+    width: f32,
+    look: Look,
+    accent: Accent,
+    selected: bool,
+) -> egui::Response {
     use egui::{Rect, Stroke, StrokeKind, pos2, vec2};
     let p = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(160.0, 118.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 118.0), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, look.name())
     });

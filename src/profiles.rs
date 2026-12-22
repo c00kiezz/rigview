@@ -1,4 +1,4 @@
-//! Saved setups: everything in Settings plus the Quick actions buttons, under a name, so one
+//! Saved setups: everything in Customize and Settings plus the Quick actions buttons, under a name, so one
 //! PC can switch between "Gaming" and "Work", and a setup can go to another PC as a file.
 
 use eframe::egui;
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::Buttons;
 use crate::settings::Settings;
-use crate::{theme, widgets};
+use crate::{board, theme};
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -22,7 +22,7 @@ pub struct Profile {
 #[serde(default)]
 pub struct Profiles {
     pub list: Vec<Profile>,
-    /// The profile last used or saved, so Settings can mark it.
+    /// The profile last used or saved, so Customize can mark it.
     pub active: Option<String>,
     #[serde(skip)]
     new_name: String,
@@ -30,7 +30,7 @@ pub struct Profiles {
     status: String,
 }
 
-/// What Settings asks of the app after the Profiles group.
+/// What the list of setups asks of the app.
 pub enum Ask {
     /// Use this setup now.
     Use(Box<Profile>),
@@ -60,7 +60,7 @@ pub fn from_file(text: &str) -> Result<Profile, String> {
         return Err("This file is from a newer Rigview. Update Rigview to import it.".into());
     }
     let mut p = file.profile;
-    p.settings.layout.clean();
+    p.settings.clean();
     Ok(p)
 }
 
@@ -79,98 +79,87 @@ fn free_name(list: &[Profile], name: &str) -> String {
 }
 
 impl Profiles {
-    /// The Profiles group in Settings. `current` is the setup in use now.
+    /// Customize's list of saved setups. `current` is the setup in use now.
     pub fn ui(&mut self, ui: &mut egui::Ui, current: impl Fn() -> Profile) -> Option<Ask> {
         let mut ask = None;
         let mut remove = None;
-        widgets::group(ui, "Profiles", |ui| {
-            ui.weak(
-                "A profile keeps everything on this page plus your Quick actions buttons. \
-                 Start with Windows stays as it is.",
-            );
-            for (i, p) in self.list.iter_mut().enumerate() {
-                let active = self.active.as_deref() == Some(p.name.as_str());
-                let hint = if active { "In use" } else { "" };
-                let glyph = if active {
-                    icon::CHECK_CIRCLE
-                } else {
-                    icon::USER_CIRCLE
-                };
-                let title = p.name.clone();
-                widgets::row(ui, glyph, &title, hint, |ui| {
-                    if ui
-                        .small_button(icon::X)
-                        .on_hover_text(format!("Delete {}", p.name))
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                    if ui
-                        .small_button(icon::EXPORT)
-                        .on_hover_text("Save to a file, for another PC")
-                        .clicked()
-                    {
-                        self.status = export(p);
-                    }
-                    if ui
-                        .button("Update")
-                        .on_hover_text("Replace this profile with how Rigview is set up now")
-                        .clicked()
-                    {
-                        let name = p.name.clone();
-                        *p = Profile {
-                            name: name.clone(),
-                            ..current()
-                        };
-                        self.active = Some(name.clone());
-                        self.status = format!("Saved your setup to {name}.");
-                    }
-                    if theme::primary(ui, !active, "Use").clicked() {
+        let hint = "Keeps everything in Customize, your Quick actions buttons and your shortcut.";
+        ui.add(egui::Label::new(egui::RichText::new(hint).weak()).wrap());
+        for (i, p) in self.list.iter_mut().enumerate() {
+            let active = self.active.as_deref() == Some(p.name.as_str());
+            ui.horizontal(|ui| {
+                let (picture, _) =
+                    ui.allocate_exact_size(egui::vec2(52.0, 34.0), egui::Sense::hover());
+                let painter = ui.painter_at(picture);
+                let colors = theme::palette(ui.ctx());
+                board::thumbnail(&painter, picture, &p.settings.mosaic, colors);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button(icon::DOTS_THREE, |ui| {
+                        if ui
+                            .button("Replace with how it is now")
+                            .on_hover_text("Saves the setup in use over this one")
+                            .clicked()
+                        {
+                            let name = p.name.clone();
+                            *p = Profile {
+                                name: name.clone(),
+                                ..current()
+                            };
+                            self.status = format!("Saved your setup to {name}.");
+                            self.active = Some(name);
+                            ui.close();
+                        }
+                        if ui.button("Save to a file, for another PC").clicked() {
+                            self.status = export(p);
+                            ui.close();
+                        }
+                        if ui.button("Delete").clicked() {
+                            remove = Some(i);
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!("More for {}", p.name));
+                    let label = if active { "Use again" } else { "Use" };
+                    if ui.button(label).clicked() {
                         self.active = Some(p.name.clone());
                         ask = Some(Ask::Use(Box::new(p.clone())));
                         self.status = format!("Switched to {}.", p.name);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(&p.name).truncate());
+                    });
                 });
-            }
-            widgets::row(
-                ui,
-                icon::PLUS,
-                "Save this setup",
-                "As a new profile you can switch back to",
-                |ui| {
-                    let ready = !self.new_name.trim().is_empty();
-                    if theme::primary(ui, ready, "Save").clicked() {
-                        let name = free_name(&self.list, &self.new_name);
-                        self.list.push(Profile {
-                            name: name.clone(),
-                            ..current()
-                        });
-                        self.active = Some(name.clone());
-                        self.new_name.clear();
-                        self.status = format!("Saved {name}.");
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.new_name)
-                            .hint_text("Name, like Gaming")
-                            .desired_width(160.0),
-                    );
-                },
+            });
+        }
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.new_name)
+                    .hint_text("Name, like Gaming")
+                    .desired_width(190.0),
             );
-            widgets::row(
-                ui,
-                icon::DOWNLOAD_SIMPLE,
-                "Import a profile",
-                "From a file exported on this or another PC. It's added here; Use switches to it.",
-                |ui| {
-                    if ui.button("Import…").clicked() {
-                        self.status = self.import();
-                    }
-                },
-            );
-            if !self.status.is_empty() {
-                ui.label(&self.status);
+            let ready = !self.new_name.trim().is_empty();
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (theme::primary(ui, ready, "Save").clicked() || enter) && ready {
+                let name = free_name(&self.list, &self.new_name);
+                self.list.push(Profile {
+                    name: name.clone(),
+                    ..current()
+                });
+                self.new_name.clear();
+                self.status = format!("Saved {name}.");
+                self.active = Some(name);
             }
         });
+        if ui
+            .button(format!("{}  Import from a file…", icon::DOWNLOAD_SIMPLE))
+            .clicked()
+        {
+            self.status = self.import();
+        }
+        if !self.status.is_empty() {
+            ui.add(egui::Label::new(&self.status).wrap());
+        }
         if let Some(i) = remove {
             let gone = self.list.remove(i);
             if self.active.as_deref() == Some(gone.name.as_str()) {
@@ -183,7 +172,7 @@ impl Profiles {
 
     fn import(&mut self) -> String {
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Import a Rigview profile")
+            .set_title("Import a Rigview setup")
             .add_filter("Rigview settings", &["ron"])
             .pick_file()
         else {
@@ -207,7 +196,7 @@ impl Profiles {
 
 fn export(p: &Profile) -> String {
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Export a Rigview profile")
+        .set_title("Save a Rigview setup")
         .add_filter("Rigview settings", &["ron"])
         .set_file_name(format!("{} - Rigview.ron", p.name))
         .save_file()
@@ -236,6 +225,7 @@ mod tests {
         };
         p.settings.accent = Accent::Red;
         p.settings.hot_limit = 85.0;
+        p.settings.mosaic = crate::mosaic::SETUPS[1].mosaic();
         p.settings.hotkey.key = 'G';
         p.buttons.custom.push(crate::actions::Action {
             label: "Steam".into(),
@@ -245,6 +235,7 @@ mod tests {
         let back = from_file(&to_file(&p).unwrap()).unwrap();
         assert_eq!(back.name, "Gaming");
         assert_eq!(back.settings.accent, Accent::Red);
+        assert_eq!(back.settings.mosaic, p.settings.mosaic);
         assert_eq!(back.settings.hot_limit, 85.0);
         assert_eq!(back.settings.hotkey.key, 'G');
         assert_eq!(back.buttons.custom, p.buttons.custom);
@@ -266,9 +257,13 @@ mod tests {
 
     #[test]
     fn a_file_missing_newer_settings_still_imports() {
-        let old = "(rigview_settings: 1, profile: (name: \"Old\", settings: (compact: true)))";
+        // A 0.11 file: no mosaic, and a list of tiles that's gone.
+        let old = "(rigview_settings: 1, profile: (name: \"Old\", settings: (compact: true, \
+                   layout: (tiles: [(key: \"cpu\", shown: false)], start: \"apps\"))))";
         let p = from_file(old).unwrap();
         assert!(p.settings.compact);
+        assert_eq!(p.settings.layout.start(), crate::layout::Page::Apps);
+        assert_eq!(p.settings.mosaic, crate::mosaic::Mosaic::default());
         assert_eq!(p.settings.hot_limit, Settings::default().hot_limit);
     }
 

@@ -1,21 +1,32 @@
+//! The Home page: gathers the live numbers and hands them to the mosaic.
+
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use egui_phosphor::regular as icon;
 use sysinfo::{Disks, Gpus, Networks, ProcessesToUpdate, System};
 
+use crate::actions::Actions;
+use crate::board::{self, Body, Click, Editor, Face, HISTORY, Row};
+use crate::customize::{self, Tab};
 use crate::health::checks::Level;
-use crate::layout::{Layout, Tile as Block};
+use crate::layout::Page;
+use crate::mosaic::Kind;
 use crate::scan::human;
-use crate::sensors::{Part, Reading, Sensors};
-use crate::theme::{self, caption, card, palette};
+use crate::sensors::{Part, Reading, Sensors, Temps};
+use crate::settings::SettingsPage;
+use crate::tray::Tray;
 use crate::vram::VramCounter;
-use crate::widgets;
-use egui_phosphor::regular as icon;
-
-const HISTORY: usize = 60;
 
 pub struct Home {
+    stats: Stats,
+    pub editor: Editor,
+    tab: Tab,
+}
+
+/// The live numbers, read once a second.
+struct Stats {
     sys: System,
     disks: Disks,
     nets: Networks,
@@ -37,8 +48,8 @@ pub struct Home {
     last: Option<Instant>,
 }
 
-impl Home {
-    pub fn new(temps: Sensors) -> Result<Self, sysinfo::Error> {
+impl Stats {
+    fn new(temps: Sensors) -> Result<Self, sysinfo::Error> {
         Ok(Self {
             sys: System::new()?,
             disks: Disks::new_with_refreshed_list()?,
@@ -91,244 +102,247 @@ impl Home {
             (self.nets.values().map(|n| n.transmitted()).sum::<u64>() as f64 / elapsed) as u64;
     }
 
-    /// Draws Home. Returns true when "Open Health" was clicked.
-    pub fn ui(&mut self, ui: &mut egui::Ui, layout: &mut Layout) -> bool {
-        if self
+    /// What the tile of this kind shows now.
+    fn face(&self, kind: Kind, temps: &Temps, actions: &Actions) -> Face<'_> {
+        let mut opens = None;
+        let card = match kind {
+            Kind::Graphics2 => 1,
+            _ => 0,
+        };
+        let body = match kind {
+            Kind::Processor => percent(&self.cpu, format!("{} threads", self.sys.cpus().len())),
+            Kind::Memory => percent(
+                &self.mem,
+                format!(
+                    "{} of {}",
+                    human(self.sys.used_memory()),
+                    human(self.sys.total_memory())
+                ),
+            ),
+            Kind::Graphics | Kind::Graphics2 => match self.gpus.get(card).zip(self.gpu.get(card)) {
+                Some((g, history)) => percent(history, self.graphics_detail(g)),
+                None => note("No graphics card found"),
+            },
+            Kind::Network => Body::Live {
+                value: self.down as f32,
+                max: None,
+                history: &self.down_hist,
+                fmt: rate,
+                detail: format!("{} {}/s up", icon::ARROW_UP, human(self.up)),
+            },
+            Kind::Drives => {
+                opens = Some("Open Storage");
+                Body::Rows(self.disks.iter().map(drive_row).collect())
+            }
+            Kind::Temperatures => {
+                let mut rows: Vec<Row> = temps.readings.iter().map(temp_row).collect();
+                if needs_monitor(temps) {
+                    opens = Some("Get LibreHardwareMonitor (free) for the CPU temperature");
+                    rows.push(Row {
+                        label: "Processor".into(),
+                        value: format!("Needs a free app  {}", icon::ARROW_SQUARE_OUT),
+                        fraction: None,
+                    });
+                }
+                Body::Rows(rows)
+            }
+            Kind::Busiest => {
+                opens = Some("Open Apps");
+                // Bars compare the apps with each other: the busiest one fills its bar.
+                let top = self.busiest.first().map_or(1.0, |a| a.cpu.max(1.0));
+                Body::Rows(
+                    self.busiest
+                        .iter()
+                        .map(|a| Row {
+                            label: a.label.clone(),
+                            value: format!("{:.1}%", a.cpu),
+                            fraction: Some(a.cpu / top),
+                        })
+                        .collect(),
+                )
+            }
+            Kind::Actions => Body::Buttons(actions.tile()),
+            Kind::Status => {
+                opens = Some("Open Health");
+                let drives: Vec<(String, u64, u64)> = self
+                    .disks
+                    .iter()
+                    .map(|d| (mount(d), d.available_space(), d.total_space()))
+                    .collect();
+                let mem = self.mem.back().copied().unwrap_or(0.0);
+                let (level, headline, detail) = summary(&issues(&drives, &temps.readings, mem));
+                Body::Status {
+                    icon: match level {
+                        Level::Bad => icon::WARNING_OCTAGON,
+                        Level::Warn => icon::WARNING,
+                        Level::Good | Level::Unknown => icon::CHECK_CIRCLE,
+                    },
+                    headline: headline.into(),
+                    detail,
+                    alert: matches!(level, Level::Bad | Level::Warn),
+                }
+            }
+            Kind::Restart => {
+                opens = Some("Open Health");
+                let (number, unit) = ago(System::uptime().unwrap_or(0));
+                Body::Number {
+                    number,
+                    unit: unit.into(),
+                    detail: "since your PC last restarted".into(),
+                }
+            }
+            Kind::Unknown => note(""),
+        };
+        Face {
+            title: kind.name().into(),
+            opens,
+            body,
+        }
+    }
+
+    fn graphics_detail(&self, g: &sysinfo::Gpu) -> String {
+        // sysinfo's own "used" was wrong (0 MB) on NVIDIA, so it comes from Windows' counter.
+        let used = self.vram_used.get(model(g)).copied();
+        match (used, g.total_memory()) {
+            (Some(used), Some(total)) => {
+                format!("{} · {} of {}", model(g), human(used), human(total))
+            }
+            (_, Some(total)) => format!("{} · {}", model(g), human(total)),
+            _ => model(g).to_string(),
+        }
+    }
+}
+
+impl Home {
+    pub fn new(temps: Sensors) -> Result<Self, sysinfo::Error> {
+        Ok(Self {
+            stats: Stats::new(temps)?,
+            editor: Editor::default(),
+            tab: Tab::default(),
+        })
+    }
+
+    /// Draws Home. Returns the page a click asks for.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &mut SettingsPage,
+        tray: Option<&Tray>,
+        actions: &mut Actions,
+    ) -> Option<Page> {
+        let Self { stats, editor, tab } = self;
+        if stats
             .last
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
-            self.refresh();
+            stats.refresh();
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-        let p = palette(ui.ctx());
-        let temps = self.temps.latest();
-        let drives: Vec<(String, u64, u64)> = self
-            .disks
-            .iter()
-            .map(|d| (mount(d), d.available_space(), d.total_space()))
-            .collect();
-        let mem = self.mem.back().copied().unwrap_or(0.0);
-        let found = issues(&drives, &temps.readings, mem);
-        let (level, headline, detail) = summary(&found);
-        let mut open_health = false;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let customizing = widgets::customize_title(ui, "Home");
-            if customizing {
-                ui.label(
-                    "Pick the tiles Home shows and their order. Changes show below as you go.",
-                );
-                layout.tiles_ui(ui);
-                ui.add_space(16.0);
-            }
-
-            // In the order picked; graphics gives one tile per card.
-            let mut parts = Vec::new();
-            for block in layout.tiles() {
-                match block {
-                    Block::Status => parts.push(Piece::Status),
-                    Block::Drives => parts.push(Piece::Drives),
-                    Block::Temperatures => parts.push(Piece::Temps),
-                    Block::Busiest => parts.push(Piece::Busiest),
-                    Block::Processor => parts.push(Piece::Live(Tile {
-                        icon: icon::CPU,
-                        title: "Processor",
-                        value: self.cpu.back().copied().unwrap_or(0.0),
-                        detail: format!("{} threads", self.sys.cpus().len()),
-                        history: &self.cpu,
-                        max: Some(100.0),
-                        fmt: pct,
-                    })),
-                    Block::Memory => parts.push(Piece::Live(Tile {
-                        icon: icon::MEMORY,
-                        title: "Memory",
-                        value: mem,
-                        detail: format!(
-                            "{} of {}",
-                            human(self.sys.used_memory()),
-                            human(self.sys.total_memory())
-                        ),
-                        history: &self.mem,
-                        max: Some(100.0),
-                        fmt: pct,
-                    })),
-                    Block::Graphics => {
-                        for (g, history) in self.gpus.iter().zip(&self.gpu) {
-                            // sysinfo's own "used" was wrong (0 MB) on NVIDIA, so it comes from Windows' counter.
-                            let used = self.vram_used.get(model(g)).copied();
-                            let detail = match (used, g.total_memory()) {
-                                (Some(used), Some(total)) => {
-                                    format!(
-                                        "{} · {} of {} VRAM",
-                                        model(g),
-                                        human(used),
-                                        human(total)
-                                    )
-                                }
-                                (_, Some(total)) => {
-                                    format!("{} · {} VRAM", model(g), human(total))
-                                }
-                                _ => model(g).to_string(),
-                            };
-                            parts.push(Piece::Live(Tile {
-                                icon: icon::GRAPHICS_CARD,
-                                title: "Graphics",
-                                value: history.back().copied().unwrap_or(0.0),
-                                detail,
-                                history,
-                                max: Some(100.0),
-                                fmt: pct,
-                            }));
-                        }
-                    }
-                    Block::Network => parts.push(Piece::Live(Tile {
-                        icon: icon::WIFI_HIGH,
-                        title: "Network",
-                        value: self.down as f32,
-                        detail: format!(
-                            "{} download    {} {}/s upload",
-                            icon::ARROW_DOWN,
-                            icon::ARROW_UP,
-                            human(self.up)
-                        ),
-                        history: &self.down_hist,
-                        max: None,
-                        fmt: rate,
-                    })),
-                }
-            }
-            if parts.is_empty() {
-                ui.weak("Every tile is hidden. Choose some with Customize.");
-            }
-
-            // Side by side tiles go two a row, or one on a narrow window. Columns, not a
-            // wrapping row: egui can't wrap a card it hasn't measured yet, so those ran off
-            // the edge.
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            let columns = if ui.available_width() >= 560.0 { 2 } else { 1 };
-            let mut n = 0;
-            let mut i = 0;
-            while i < parts.len() {
-                if parts[i].half() {
-                    let mut j = i;
-                    while j < parts.len() && parts[j].half() && j - i < columns {
-                        j += 1;
-                    }
-                    let row = &parts[i..j];
-                    if columns == 1 {
-                        half(ui, &row[0], &mut n, &temps, &self.busiest);
-                    } else {
-                        ui.columns(columns, |cols| {
-                            for (part, col) in row.iter().zip(cols) {
-                                half(col, part, &mut n, &temps, &self.busiest);
-                            }
-                        });
-                    }
-                    i = j;
-                    continue;
-                }
-                match parts[i] {
-                    Piece::Status => {
-                        let (glyph, color) = match level {
-                            Level::Bad => (icon::WARNING_OCTAGON, p.danger),
-                            Level::Warn => (icon::WARNING, p.warn),
-                            Level::Good | Level::Unknown => (icon::CHECK_CIRCLE, p.good),
-                        };
-                        widgets::row(
-                            ui,
-                            egui::RichText::new(glyph).color(color),
-                            headline,
-                            &detail,
-                            |ui| {
-                                open_health = ui
-                                    .button(format!("Open Health  {}", icon::CARET_RIGHT))
-                                    .clicked();
-                            },
-                        );
-                    }
-                    Piece::Drives => self.drives_card(ui),
-                    Piece::Live(_) | Piece::Temps | Piece::Busiest => {}
-                }
-                i += 1;
-            }
-        });
-        open_health
-    }
-
-    fn drives_card(&self, ui: &mut egui::Ui) {
-        let p = palette(ui.ctx());
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            caption(ui, icon::HARD_DRIVES, "Drives");
-            for d in &self.disks {
-                let (total, free) = (d.total_space(), d.available_space());
-                let used = 1.0 - free as f32 / total.max(1) as f32;
-                ui.horizontal(|ui| {
-                    ui.strong(drive_name(&d.name().to_string_lossy(), &mount(d)));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.weak(format!("{} free of {}", human(free), human(total)));
-                    });
-                });
-                let (color, status) = match drive_level(free, total) {
-                    Level::Bad => (p.danger, Some("Almost full")),
-                    Level::Warn => (p.warn, Some("Getting full")),
-                    Level::Good | Level::Unknown => (p.accent, None),
-                };
-                theme::bar(ui, used, color);
-                if let Some(status) = status {
-                    ui.label(format!("{}  {status}", icon::WARNING));
-                }
-                ui.add_space(4.0);
-            }
-        });
-    }
-}
-
-/// One thing on Home. Live tiles, temperatures and busiest apps sit side by side on a wide
-/// window; the status line and drives take the full width.
-enum Piece<'a> {
-    Status,
-    Drives,
-    Live(Tile<'a>),
-    Temps,
-    Busiest,
-}
-
-impl Piece<'_> {
-    fn half(&self) -> bool {
-        matches!(self, Piece::Live(_) | Piece::Temps | Piece::Busiest)
-    }
-}
-
-/// Draws a side-by-side part; `n` counts live tiles, for their staggered entrance.
-fn half(
-    ui: &mut egui::Ui,
-    part: &Piece,
-    n: &mut usize,
-    temps: &crate::sensors::Temps,
-    busiest: &[crate::apps::App],
-) {
-    match part {
-        Piece::Live(t) => {
-            tile(ui, *n, t);
-            *n += 1;
+        if customize::header(ui, editor)
+            && let Some(before) = editor.undo()
+        {
+            settings.settings.mosaic = before;
         }
-        Piece::Temps => temps_tile(ui, temps),
-        Piece::Busiest => busiest_tile(ui, busiest),
-        Piece::Status | Piece::Drives => {}
+        let then = settings.settings.mosaic.clone();
+        if editor.on {
+            let two_cards = stats.gpus.len() > 1;
+            customize::panel(ui, tab, editor, settings, tray, actions, two_cards);
+        }
+        let temps = stats.temps.latest();
+        let click = egui::CentralPanel::default()
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                let picked = editor.selected;
+                let click = board::show(ui, &mut settings.settings.mosaic, editor, |kind| {
+                    stats.face(kind, &temps, actions)
+                });
+                // Picking a tile shows its options.
+                if editor.selected.is_some() && editor.selected != picked {
+                    *tab = Tab::Tiles;
+                }
+                click
+            })
+            .inner;
+        let busy = ui.input(|i| i.pointer.any_down());
+        editor.track(then, &settings.settings.mosaic, busy);
+        match click? {
+            Click::Button(n) => actions.press(n).then_some(Page::Actions),
+            Click::Tile(Kind::Drives) => Some(Page::Storage),
+            Click::Tile(Kind::Busiest) => Some(Page::Apps),
+            Click::Tile(Kind::Temperatures) => {
+                let _ = crate::open(
+                    "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases",
+                );
+                None
+            }
+            Click::Tile(_) => Some(Page::Health),
+        }
     }
 }
 
-/// One live stat on Home.
-struct Tile<'a> {
-    icon: &'static str,
-    title: &'static str,
-    value: f32,
-    detail: String,
-    history: &'a VecDeque<f32>,
-    max: Option<f32>,
-    /// The number and its unit, drawn smaller and muted.
-    fmt: fn(f32) -> (String, String),
+fn percent(history: &VecDeque<f32>, detail: String) -> Body<'_> {
+    Body::Live {
+        value: history.back().copied().unwrap_or(0.0),
+        max: Some(100.0),
+        history,
+        fmt: pct,
+        detail,
+    }
+}
+
+fn note(text: &str) -> Body<'static> {
+    Body::Rows(vec![Row {
+        label: text.into(),
+        value: String::new(),
+        fraction: None,
+    }])
+}
+
+fn drive_row(d: &sysinfo::Disk) -> Row {
+    let (total, free) = (d.total_space(), d.available_space());
+    // Status is spelled out where it matters: the bar alone doesn't say it.
+    let status = match drive_level(free, total) {
+        Level::Bad => format!("{}  Almost full, ", icon::WARNING_OCTAGON),
+        Level::Warn => format!("{}  ", icon::WARNING),
+        Level::Good | Level::Unknown => String::new(),
+    };
+    Row {
+        label: drive_name(&d.name().to_string_lossy(), &mount(d)),
+        value: format!("{status}{} free", human(free)),
+        fraction: Some(1.0 - free as f32 / total.max(1) as f32),
+    }
+}
+
+fn temp_row(r: &Reading) -> Row {
+    let status = match r.celsius {
+        c if c >= 95.0 => format!("{}  Very hot, ", icon::FIRE),
+        c if c >= 85.0 => format!("{}  Hot, ", icon::FIRE),
+        _ => String::new(),
+    };
+    Row {
+        label: r.name.clone(),
+        value: format!("{status}{:.0} °C", r.celsius),
+        fraction: Some(r.celsius / 100.0),
+    }
+}
+
+/// The CPU temperature is missing because LibreHardwareMonitor isn't installed.
+fn needs_monitor(temps: &Temps) -> bool {
+    temps
+        .hints
+        .iter()
+        .any(|h| h.contains("install LibreHardwareMonitor"))
+}
+
+/// A time in its one largest unit: 45 min, 7 hours, 3 days.
+fn ago(seconds: u64) -> (String, &'static str) {
+    let (n, one, many) = match seconds / 60 {
+        m if m < 60 => (m, "min", "min"),
+        m if m < 48 * 60 => (m / 60, "hour", "hours"),
+        m => (m / (24 * 60), "day", "days"),
+    };
+    (n.to_string(), if n == 1 { one } else { many })
 }
 
 fn model(g: &sysinfo::Gpu) -> &str {
@@ -430,180 +444,6 @@ fn summary(issues: &[(Level, String)]) -> (Level, &'static str, String) {
     (level, headline, detail)
 }
 
-/// A stat tile: caption, big number, a detail line and a chart of the last minute.
-/// Tile `n` fades up 40 ms after the one before it, and its number glides between readings.
-fn tile(ui: &mut egui::Ui, n: usize, t: &Tile) {
-    let p = palette(ui.ctx());
-    let id = egui::Id::unique(("tile", n));
-    let delay = n as f32 * 0.04;
-    let rise = widgets::entrance(ui, id, delay, widgets::MED);
-    let shown = widgets::tween(ui, id.with("value"), t.value);
-    let drawn = widgets::entrance(ui, id.with("draw"), delay, widgets::DRAW);
-    ui.add_space((1.0 - rise) * 12.0);
-    ui.multiply_opacity(rise);
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 4.0;
-        caption(ui, t.icon, t.title);
-        let (number, unit) = (t.fmt)(shown);
-        let mut job = egui::text::LayoutJob::default();
-        let format = |font_id, color| egui::TextFormat {
-            font_id,
-            color,
-            valign: egui::Align::BOTTOM,
-            ..Default::default()
-        };
-        let hero = egui::TextStyle::Name(theme::HERO.into()).resolve(ui.style());
-        job.append(&number, 0.0, format(hero, p.text));
-        job.append(
-            &unit,
-            2.0,
-            format(egui::FontId::proportional(14.0), p.muted),
-        );
-        ui.label(job);
-        ui.add(egui::Label::new(egui::RichText::new(&t.detail).weak()).truncate());
-        ui.add_space(4.0);
-        sparkline(ui, t.history, t.max, t.fmt, drawn);
-    });
-}
-
-fn temps_tile(ui: &mut egui::Ui, temps: &crate::sensors::Temps) {
-    let p = palette(ui.ctx());
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        caption(ui, icon::THERMOMETER, "Temperatures");
-        for r in &temps.readings {
-            ui.horizontal(|ui| {
-                let part_icon = match r.part {
-                    Part::Cpu => icon::CPU,
-                    Part::Gpu => icon::GRAPHICS_CARD,
-                    Part::Drive => icon::HARD_DRIVES,
-                    Part::Board | Part::Other => icon::THERMOMETER,
-                };
-                ui.add(egui::Label::new(format!("{part_icon}  {}", r.name)).truncate());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.strong(format!("{:.0} °C", r.celsius));
-                    // Status is always spelled out; the colored icon only supports it.
-                    if r.celsius >= 95.0 {
-                        ui.label("Very hot");
-                        ui.colored_label(p.danger, icon::FIRE);
-                    } else if r.celsius >= 85.0 {
-                        ui.label("Hot");
-                        ui.colored_label(p.warn, icon::FIRE);
-                    }
-                });
-            });
-        }
-        for hint in &temps.hints {
-            ui.weak(hint);
-        }
-        if temps
-            .hints
-            .iter()
-            .any(|h| h.contains("install LibreHardwareMonitor"))
-            && ui
-                .link(format!(
-                    "{}  Get LibreHardwareMonitor (free)",
-                    icon::ARROW_SQUARE_OUT
-                ))
-                .clicked()
-        {
-            let _ = crate::open(
-                "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases",
-            );
-        }
-    });
-}
-
-fn busiest_tile(ui: &mut egui::Ui, busiest: &[crate::apps::App]) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        caption(ui, icon::APP_WINDOW, "Busiest apps");
-        egui::Grid::new("busiest")
-            .num_columns(3)
-            .min_col_width(80.0)
-            .show(ui, |ui| {
-                for app in busiest {
-                    ui.add(egui::Label::new(&app.label).truncate());
-                    ui.label(format!("{:.1}% CPU", app.cpu));
-                    ui.weak(human(app.memory));
-                    ui.end_row();
-                }
-            });
-    });
-}
-/// Area chart of the last minute, drawn in from the left as `drawn` goes 0 to 1.
-/// Hover shows the value at that moment.
-fn sparkline(
-    ui: &mut egui::Ui,
-    values: &VecDeque<f32>,
-    max: Option<f32>,
-    fmt: fn(f32) -> (String, String),
-    drawn: f32,
-) {
-    let p = palette(ui.ctx());
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
-    let mut shown = rect;
-    shown.set_width(rect.width() * drawn);
-    let painter = ui.painter_at(shown);
-    let top = max.unwrap_or_else(|| values.iter().copied().fold(1.0, f32::max));
-    let step = rect.width() / (HISTORY - 1) as f32;
-    let point = |i: usize, v: f32| {
-        let age = values.len() - 1 - i;
-        egui::pos2(
-            rect.right() - age as f32 * step,
-            rect.bottom() - (v / top).clamp(0.0, 1.0) * rect.height(),
-        )
-    };
-    // Recessive baseline, then a soft fill under a 2px line.
-    painter.hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, p.border),
-    );
-    if values.len() >= 2 {
-        let line: Vec<egui::Pos2> = values
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| point(i, v))
-            .collect();
-        let fill = p.series.gamma_multiply(0.12);
-        for pair in line.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    a,
-                    b,
-                    egui::pos2(b.x, rect.bottom()),
-                    egui::pos2(a.x, rect.bottom()),
-                ],
-                fill,
-                egui::Stroke::NONE,
-            ));
-        }
-        painter.add(egui::Shape::line(line, egui::Stroke::new(2.0, p.series)));
-    }
-    if let Some(hover) = response.hover_pos() {
-        let age = ((rect.right() - hover.x) / step).round() as usize;
-        if age < values.len() {
-            let i = values.len() - 1 - age;
-            let at = point(i, values[i]);
-            painter.vline(at.x, rect.y_range(), egui::Stroke::new(1.0, p.muted));
-            painter.circle(at, 4.0, p.card, egui::Stroke::new(2.0, p.series));
-            let when = if age == 0 {
-                "now".to_string()
-            } else {
-                format!("{age} s ago")
-            };
-            response.on_hover_text_at_pointer(format!("{}  ·  {when}", {
-                let (n, u) = fmt(values[i]);
-                n + &u
-            }));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -672,5 +512,13 @@ mod tests {
     fn rates_split_their_unit_off() {
         assert_eq!(rate(1536.0), ("1.5".to_string(), "KB/s".to_string()));
         assert_eq!(pct(42.4), ("42".to_string(), "%".to_string()));
+    }
+
+    #[test]
+    fn the_last_restart_reads_in_one_unit() {
+        assert_eq!(ago(59 * 60), ("59".to_string(), "min"));
+        assert_eq!(ago(60 * 60), ("1".to_string(), "hour"));
+        assert_eq!(ago(47 * 3600), ("47".to_string(), "hours"));
+        assert_eq!(ago(3 * 86400 + 5), ("3".to_string(), "days"));
     }
 }

@@ -166,6 +166,60 @@ impl Actions {
         layout::clean::<BuiltIn>(&mut self.built_in);
     }
 
+    /// What Home's tile offers: freeing up space, your buttons, then the Windows ones.
+    fn offered(&self) -> impl Iterator<Item = (&'static str, &str, Option<&str>)> {
+        let yours = self
+            .custom
+            .iter()
+            .map(|a| (glyph(&a.icon), a.label.as_str(), Some(a.target.as_str())));
+        let windows = self
+            .built_in
+            .iter()
+            .filter(|e| e.shown)
+            .filter_map(|e| BuiltIn::from_key(&e.key))
+            .map(|b| (b.icon(), b.name(), Some(b.key())));
+        std::iter::once((icon::BROOM, "Free up space", None))
+            .chain(yours)
+            .chain(windows)
+    }
+
+    /// The buttons on Home's tile.
+    pub fn tile(&self) -> Vec<(&'static str, String)> {
+        self.offered()
+            .map(|(icon, label, _)| (icon, label.to_string()))
+            .collect()
+    }
+
+    /// Runs button `n` of `tile`. True if it needs the Quick actions page: to show what would
+    /// be deleted, to ask first, or to say what went wrong.
+    pub fn press(&mut self, n: usize) -> bool {
+        let Some((_, _, target)) = self.offered().nth(n) else {
+            return false;
+        };
+        match target.map(str::to_string) {
+            None => true,
+            Some(t) if t == EMPTY_BIN => {
+                self.confirm_empty_bin = true;
+                true
+            }
+            Some(t) => {
+                self.status.clear();
+                self.run(&t);
+                !self.status.is_empty()
+            }
+        }
+    }
+
+    /// Customize's list of Windows buttons, to show, hide and move.
+    pub fn windows_ui(&mut self, ui: &mut egui::Ui) {
+        layout::edit::<BuiltIn>(ui, &mut self.built_in);
+    }
+
+    /// Makes the loaded Windows buttons safe to use. Call after loading.
+    pub fn clean(&mut self) {
+        layout::clean::<BuiltIn>(&mut self.built_in);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         layout::clean::<BuiltIn>(&mut self.built_in);
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -449,6 +503,26 @@ impl Actions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homes_tile_puts_your_buttons_before_windows_ones() {
+        let mut a = Actions::default();
+        a.clean();
+        a.custom.push(Action {
+            label: "Steam".into(),
+            target: "steam://open/main".into(),
+            icon: "game".into(),
+        });
+        a.built_in[0].shown = false; // Wi-Fi
+        let names: Vec<String> = a.tile().into_iter().map(|b| b.1).collect();
+        assert_eq!(
+            names[..3],
+            ["Free up space", "Steam", "Sound and volume"].map(String::from)
+        );
+        assert!(a.press(0), "shows what would be deleted first");
+        assert!(a.press(names.len() - 1), "the Recycle Bin asks first");
+        assert!(a.confirm_empty_bin);
+    }
 
     #[test]
     fn every_windows_button_has_its_own_saved_name() {
