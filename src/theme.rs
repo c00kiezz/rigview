@@ -107,7 +107,7 @@ const SAND: [Palette; 2] = [
     ),
 ];
 
-/// The theme picked in Settings. Windows' light/dark setting (or the Mode buttons) picks
+/// The theme picked in Customize. Windows' light/dark setting (or the Mode buttons) picks
 /// which of its two palettes shows.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub enum Look {
@@ -150,7 +150,7 @@ impl Look {
     }
 }
 
-/// The accent picked in Settings: the theme's own, Windows' accent color, or one of a few
+/// The accent picked in Customize: the theme's own, Windows' accent color, or one of a few
 /// colors. Each color has a lighter shade for dark mode and a deeper one for light mode,
 /// the way Windows picks shades of its accent.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
@@ -211,7 +211,7 @@ impl Accent {
     }
 }
 
-/// Everything in Settings that changes how Rigview looks, except text size (egui's zoom).
+/// Everything in Customize that changes how Rigview looks, except text size (egui's zoom).
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Feel {
     pub look: Look,
@@ -340,10 +340,13 @@ pub fn palette(ctx: &egui::Context) -> &'static Palette {
 pub const HERO: &str = "hero";
 pub const LABEL: &str = "label";
 pub const SEMIBOLD: &str = "semibold";
+/// The heavy face of the mosaic's numbers, the same in every theme.
+pub const DISPLAY: &str = "display";
 
 static INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 static MANROPE: &[u8] = include_bytes!("../assets/fonts/Manrope.ttf");
 static PLEX: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans.ttf");
+static BRICOLAGE: &[u8] = include_bytes!("../assets/fonts/BricolageGrotesque-ExtraBold.ttf");
 
 /// The look's face at regular and semibold weight. All four are variable fonts, so one file
 /// gives both weights; without Segoe UI Variable (Windows 10) it uses the two Segoe UI files.
@@ -374,7 +377,7 @@ fn faces(look: Look) -> Option<(FontData, FontData)> {
 }
 
 /// Installs the look's font and both of its palettes, with the accent, spacing and motion
-/// picked in Settings. Called at start and from Settings.
+/// picked in Customize. Called at start and from Customize.
 pub fn apply(ctx: &egui::Context, feel: Feel) {
     CURRENT.store(slot(feel.look, feel.accent) as u8, Ordering::Relaxed);
     COMPACT.store(feel.compact, Ordering::Relaxed);
@@ -399,11 +402,26 @@ fn fonts(look: Look) -> FontDefinitions {
         regular.insert(0, "regular".into());
         semibold.insert(0, SEMIBOLD.into());
     }
+    fonts
+        .font_data
+        .insert(DISPLAY.into(), Arc::new(FontData::from_static(BRICOLAGE)));
+    let mut display = semibold.clone();
+    display.insert(0, DISPLAY.into());
+    fonts
+        .families
+        .insert(FontFamily::Name(DISPLAY.into()), display);
     fonts.families.insert(FontFamily::Proportional, regular);
     fonts
         .families
         .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    // It only joins the regular text; bold lines and tile numbers hold icons too.
+    let icons = fonts.families[&FontFamily::Proportional][1].clone();
+    for name in [SEMIBOLD, DISPLAY] {
+        if let Some(family) = fonts.families.get_mut(&FontFamily::Name(name.into())) {
+            family.insert(1, icons.clone());
+        }
+    }
     fonts
 }
 
@@ -479,15 +497,6 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner_margin(Margin::same(if compact() { 10 } else { 16 }))
         .show(ui, add)
         .inner
-}
-
-/// Muted caption with an icon, used as the title line of a card.
-pub fn caption(ui: &mut egui::Ui, icon: &str, text: &str) {
-    ui.label(
-        egui::RichText::new(format!("{icon}  {text}"))
-            .text_style(TextStyle::Name(LABEL.into()))
-            .weak(),
-    );
 }
 
 pub fn page_title(ui: &mut egui::Ui, text: &str) {
@@ -629,6 +638,7 @@ mod tests {
             ("Inter", INTER),
             ("Manrope", MANROPE),
             ("IBM Plex Sans", PLEX),
+            ("Bricolage Grotesque", BRICOLAGE),
         ] {
             let hidden: Vec<String> = FontRef::new(bytes)
                 .unwrap()

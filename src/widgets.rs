@@ -14,8 +14,6 @@ use crate::theme::{SEMIBOLD, palette};
 pub const MED: f32 = 0.2;
 /// dur-slow: numbers count to their new value.
 pub const SLOW: f32 = 0.4;
-/// dur-draw: sparklines draw in.
-pub const DRAW: f32 = 0.6;
 
 /// `seconds`, or 0 when Windows' animations are off (`theme::style` sets animation_time to 0).
 fn dur(ui: &Ui, seconds: f32) -> f32 {

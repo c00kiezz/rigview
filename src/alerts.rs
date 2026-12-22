@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::sensors::{Part, Reading, Sensors};
 use crate::tray::Notifier;
 
-/// When to warn, as picked in Settings.
+/// When to warn, as picked in Customize.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Limits {
     /// A CPU or GPU at or above this many °C is hot.

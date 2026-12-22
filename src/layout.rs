@@ -1,7 +1,7 @@
-//! Which pages the side rail shows and in what order, the page Rigview opens on, and which
-//! tiles Home shows in what order. Saved with the settings.
+//! Which pages the side rail shows and in what order, and the page Rigview opens on. Saved
+//! with the settings. (Home's tiles are in `mosaic`.)
 //!
-//! Pages and tiles are saved by name, not as enums, so a save from a newer or older Rigview
+//! Pages are saved by name, not as enums, so a save from a newer or older Rigview
 //! never fails to load: names it doesn't know are dropped, and ones the save lacks are added
 //! at the end, shown.
 
@@ -20,20 +20,6 @@ pub enum Page {
     Tweaks,
     Actions,
     Settings,
-}
-
-#[derive(PartialEq, Eq, Clone, Copy, Debug)]
-pub enum Tile {
-    /// The "all good" or "needs a look" line at the top.
-    Status,
-    Processor,
-    Memory,
-    /// One tile per graphics card.
-    Graphics,
-    Network,
-    Drives,
-    Temperatures,
-    Busiest,
 }
 
 /// Something with a saved name, an icon and a name people see.
@@ -100,56 +86,7 @@ impl Item for Page {
     }
 }
 
-impl Item for Tile {
-    const ALL: &'static [Tile] = &[
-        Tile::Status,
-        Tile::Processor,
-        Tile::Memory,
-        Tile::Graphics,
-        Tile::Network,
-        Tile::Drives,
-        Tile::Temperatures,
-        Tile::Busiest,
-    ];
-    fn key(self) -> &'static str {
-        match self {
-            Tile::Status => "status",
-            Tile::Processor => "cpu",
-            Tile::Memory => "memory",
-            Tile::Graphics => "gpu",
-            Tile::Network => "network",
-            Tile::Drives => "drives",
-            Tile::Temperatures => "temperatures",
-            Tile::Busiest => "busiest",
-        }
-    }
-    fn icon(self) -> &'static str {
-        match self {
-            Tile::Status => icon::CHECK_CIRCLE,
-            Tile::Processor => icon::CPU,
-            Tile::Memory => icon::MEMORY,
-            Tile::Graphics => icon::GRAPHICS_CARD,
-            Tile::Network => icon::WIFI_HIGH,
-            Tile::Drives => icon::HARD_DRIVES,
-            Tile::Temperatures => icon::THERMOMETER,
-            Tile::Busiest => icon::APP_WINDOW,
-        }
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Tile::Status => "Status",
-            Tile::Processor => "Processor",
-            Tile::Memory => "Memory",
-            Tile::Graphics => "Graphics",
-            Tile::Network => "Network",
-            Tile::Drives => "Drives",
-            Tile::Temperatures => "Temperatures",
-            Tile::Busiest => "Busiest apps",
-        }
-    }
-}
-
-/// One saved line: a page or tile by name, and whether it shows.
+/// One saved line: a page or button by name, and whether it shows.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Entry {
     pub key: String,
@@ -160,7 +97,6 @@ pub struct Entry {
 #[serde(default)]
 pub struct Layout {
     pages: Vec<Entry>,
-    tiles: Vec<Entry>,
     start: String,
 }
 
@@ -176,7 +112,6 @@ impl Default for Layout {
         };
         Self {
             pages: all(&Page::ALL.iter().map(|p| p.key()).collect::<Vec<_>>()),
-            tiles: all(&Tile::ALL.iter().map(|t| t.key()).collect::<Vec<_>>()),
             start: Page::Home.key().into(),
         }
     }
@@ -219,17 +154,11 @@ impl Layout {
     /// Makes a loaded layout safe to use. Call after loading.
     pub fn clean(&mut self) {
         clean::<Page>(&mut self.pages);
-        clean::<Tile>(&mut self.tiles);
     }
 
     /// The side rail, top to bottom.
     pub fn pages(&self) -> impl Iterator<Item = Page> + '_ {
         shown(&self.pages)
-    }
-
-    /// Home, top to bottom.
-    pub fn tiles(&self) -> impl Iterator<Item = Tile> + '_ {
-        shown(&self.tiles)
     }
 
     /// The page Rigview opens on: the one picked, or the first shown if that one is hidden.
@@ -247,20 +176,12 @@ impl Layout {
         self.start = d.start;
     }
 
-    pub fn reset_tiles(&mut self) {
-        self.tiles = Layout::default().tiles;
-    }
-
     pub fn pages_changed(&self) -> bool {
         let d = Layout::default();
         self.pages != d.pages || self.start != d.start
     }
 
-    pub fn tiles_changed(&self) -> bool {
-        self.tiles != Layout::default().tiles
-    }
-
-    /// Settings' Pages group: a row per page to show, hide and move it, then the start page.
+    /// Customize's Pages group: a row per page to show, hide and move it, then the start page.
     pub fn pages_ui(&mut self, ui: &mut egui::Ui) {
         edit::<Page>(ui, &mut self.pages);
         let start = self.start();
@@ -278,6 +199,10 @@ impl Layout {
                                 self.start = page.key().into();
                             }
                         }
+                    })
+                    .response
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Start page")
                     });
             },
         );
@@ -290,24 +215,6 @@ impl Layout {
                 |ui| {
                     if ui.button("Reset").clicked() {
                         self.reset_pages();
-                    }
-                },
-            );
-        }
-    }
-
-    /// Home's Customize panel.
-    pub fn tiles_ui(&mut self, ui: &mut egui::Ui) {
-        edit::<Tile>(ui, &mut self.tiles);
-        if self.tiles_changed() {
-            widgets::row(
-                ui,
-                icon::ARROW_COUNTER_CLOCKWISE,
-                "Reset Home",
-                "Every tile shown, in the usual order",
-                |ui| {
-                    if ui.button("Reset").clicked() {
-                        self.reset_tiles();
                     }
                 },
             );
@@ -365,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn every_page_and_tile_has_its_own_saved_name() {
+    fn every_page_has_its_own_saved_name() {
         fn unique<T: Item + std::fmt::Debug>() {
             for (i, a) in T::ALL.iter().enumerate() {
                 assert_eq!(T::from_key(a.key()), Some(*a));
@@ -373,7 +280,6 @@ mod tests {
             }
         }
         unique::<Page>();
-        unique::<Tile>();
     }
 
     #[test]
@@ -386,7 +292,6 @@ mod tests {
                 entry("storage", false),
                 entry("settings", false),
             ],
-            tiles: vec![entry("drives", true), entry("weather", true)],
             start: "storage".into(),
         };
         l.clean();
@@ -403,8 +308,6 @@ mod tests {
                 Page::Actions
             ]
         );
-        assert_eq!(l.tiles().next(), Some(Tile::Drives));
-        assert_eq!(l.tiles().count(), Tile::ALL.len());
         assert_eq!(l.start(), Page::Storage);
     }
 
@@ -421,11 +324,9 @@ mod tests {
     fn reset_puts_everything_back() {
         let mut l = Layout::default();
         l.pages.swap(0, 3);
-        l.tiles[2].shown = false;
         l.start = "apps".into();
-        assert!(l.pages_changed() && l.tiles_changed());
+        assert!(l.pages_changed());
         l.reset_pages();
-        l.reset_tiles();
         assert_eq!(l, Layout::default());
     }
 }
