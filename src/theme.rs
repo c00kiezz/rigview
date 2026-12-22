@@ -340,13 +340,10 @@ pub fn palette(ctx: &egui::Context) -> &'static Palette {
 pub const HERO: &str = "hero";
 pub const LABEL: &str = "label";
 pub const SEMIBOLD: &str = "semibold";
-/// The heavy face of the mosaic's numbers, the same in every theme.
-pub const DISPLAY: &str = "display";
 
 static INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 static MANROPE: &[u8] = include_bytes!("../assets/fonts/Manrope.ttf");
 static PLEX: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans.ttf");
-static BRICOLAGE: &[u8] = include_bytes!("../assets/fonts/BricolageGrotesque-ExtraBold.ttf");
 
 /// The look's face at regular and semibold weight. All four are variable fonts, so one file
 /// gives both weights; without Segoe UI Variable (Windows 10) it uses the two Segoe UI files.
@@ -402,25 +399,15 @@ fn fonts(look: Look) -> FontDefinitions {
         regular.insert(0, "regular".into());
         semibold.insert(0, SEMIBOLD.into());
     }
-    fonts
-        .font_data
-        .insert(DISPLAY.into(), Arc::new(FontData::from_static(BRICOLAGE)));
-    let mut display = semibold.clone();
-    display.insert(0, DISPLAY.into());
-    fonts
-        .families
-        .insert(FontFamily::Name(DISPLAY.into()), display);
     fonts.families.insert(FontFamily::Proportional, regular);
     fonts
         .families
         .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    // It only joins the regular text; bold lines and tile numbers hold icons too.
+    // It only joins the regular text; bold lines hold icons too.
     let icons = fonts.families[&FontFamily::Proportional][1].clone();
-    for name in [SEMIBOLD, DISPLAY] {
-        if let Some(family) = fonts.families.get_mut(&FontFamily::Name(name.into())) {
-            family.insert(1, icons.clone());
-        }
+    if let Some(family) = fonts.families.get_mut(&FontFamily::Name(SEMIBOLD.into())) {
+        family.insert(1, icons);
     }
     fonts
 }
@@ -638,7 +625,6 @@ mod tests {
             ("Inter", INTER),
             ("Manrope", MANROPE),
             ("IBM Plex Sans", PLEX),
-            ("Bricolage Grotesque", BRICOLAGE),
         ] {
             let hidden: Vec<String> = FontRef::new(bytes)
                 .unwrap()

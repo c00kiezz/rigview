@@ -10,8 +10,10 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 
-use crate::mosaic::{COLS, Kind, Mosaic, Paint, ROWS, Style, Tile, paint, settle, trade};
-use crate::theme::{DISPLAY, SEMIBOLD, palette};
+use crate::mosaic::{
+    COLS, Kind, Mosaic, Paint, ROWS, Style, Tile, mix, paint, readable, settle, trade,
+};
+use crate::theme::{SEMIBOLD, palette};
 use crate::widgets;
 
 /// How many readings a graph spans.
@@ -47,6 +49,8 @@ pub enum Body<'a> {
         icon: &'static str,
         headline: String,
         detail: String,
+        /// Something needs a look, so it's drawn in the warning color.
+        alert: bool,
     },
 }
 
@@ -251,8 +255,12 @@ pub fn show<'a>(
     face: impl Fn(Kind) -> Face<'a>,
 ) -> Option<Click> {
     let p = palette(ui.ctx());
-    let board = ui.available_rect_before_wrap();
-    ui.allocate_rect(board, Sense::hover());
+    let space = ui.available_rect_before_wrap();
+    ui.allocate_rect(space, Sense::hover());
+    // Lines the outer tiles up with the title, whatever the gap.
+    let side = (24.0 - m.gap / 2.0).max(8.0);
+    let mut board = space.shrink2(vec2(side, 0.0));
+    board.max.y -= side;
     let cell = vec2(board.width() / COLS as f32, board.height() / ROWS as f32);
     let to_cells = |at: Pos2| {
         (
@@ -269,7 +277,7 @@ pub fn show<'a>(
         .shrink(gap / 2.0)
     };
     let colors = m.palette(p);
-    let painter = ui.painter_at(board);
+    let painter = ui.painter_at(space);
 
     if ed.held.is_some() {
         let (at, down, escape) = ui.input(|i| {
@@ -331,7 +339,7 @@ pub fn show<'a>(
             glide("w", t.w),
             glide("h", t.h),
         );
-        let paint = paint(colors[t.color.min(5) as usize], p.bg, m.depth);
+        let paint = paint(colors[t.color.min(5) as usize], m.tint, m.depth, p);
         let radius = m.corner.min(rect.width().min(rect.height()) / 2.0);
         let floating = held.and_then(|(k, f)| f.filter(|_| k == t.kind));
         if let Some((x, y)) = floating {
@@ -356,7 +364,7 @@ pub fn show<'a>(
         } else {
             Sense::hover()
         };
-        let r = ui.interact(rect.intersect(board), id, sense);
+        let r = ui.interact(rect.intersect(space), id, sense);
         r.widget_info(|| {
             let label = if ed.on {
                 format!(
@@ -372,7 +380,7 @@ pub fn show<'a>(
             WidgetInfo::labeled(egui::Role::Button, true, label)
         });
         let hit = tile(
-            ui, &painter, rect, radius, &t, &f, &paint, m.volume, id, &r, ed.on,
+            ui, &painter, board, rect, radius, &t, &f, &paint, m.volume, id, &r, ed.on,
         );
         if let Some(n) = hit {
             click = Some(Click::Button(n));
@@ -558,11 +566,124 @@ fn strong() -> FontFamily {
     FontFamily::Name(SEMIBOLD.into())
 }
 
+/// `rect` with round corners, clockwise from the top left.
+fn outline(rect: Rect, radius: f32) -> Vec<Pos2> {
+    let r = rect.shrink(radius);
+    let n = (radius / 2.0).ceil().clamp(1.0, 24.0) as usize;
+    let corners = [
+        (r.left_top(), 2.0),
+        (r.right_top(), 3.0),
+        (r.right_bottom(), 0.0),
+        (r.left_bottom(), 1.0),
+    ];
+    corners
+        .into_iter()
+        .flat_map(|(c, turn)| {
+            (0..=n).map(move |i| {
+                c + radius * egui::Vec2::angled((turn + i as f32 / n as f32) * FRAC_PI_2)
+            })
+        })
+        .collect()
+}
+
+/// The tile's surface. One soft light falls over the whole of Home from the top left, so the
+/// tiles look like parts of one thing.
+fn surface(p: &Painter, home: Rect, rect: Rect, radius: f32, c: &Paint, lively: bool) {
+    let (lit, shade) = (c.lit, c.shade);
+    let light = move |at: Pos2| {
+        let q = (at - home.min) / home.size();
+        mix(lit, shade, (q.x * 0.35 + q.y * 0.65).clamp(0.0, 1.0))
+    };
+    if c.ink == Color32::BLACK {
+        let shadow = egui::Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(18),
+        };
+        p.add(shadow.as_shape(rect, radius));
+    }
+    let edge = outline(rect, radius);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.center(), light(rect.center()));
+    for q in &edge {
+        mesh.colored_vertex(*q, light(*q));
+    }
+    let n = edge.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    p.add(mesh);
+    // The edge catches the light at the top and loses it toward the bottom.
+    let (top, bottom) = if lively {
+        (c.hue, c.hue)
+    } else {
+        (mix(c.lit, c.ink, 0.17), mix(c.shade, c.ink, 0.05))
+    };
+    let fade = move |r: Rect, at: Pos2| mix(top, bottom, (at.y - r.top()) / r.height().max(1.0));
+    p.add(egui::epaint::PathShape::closed_line(
+        outline(rect.shrink(0.5), (radius - 0.5).max(0.0)),
+        egui::epaint::PathStroke::new_uv(1.0, fade),
+    ));
+}
+
+/// How far the tile's top and bottom edges curve in at `x`.
+fn curve(rect: Rect, radius: f32, x: f32) -> f32 {
+    let from_side = (x - rect.left()).min(rect.right() - x).max(0.0);
+    if from_side >= radius {
+        return 0.0;
+    }
+    let d = radius - from_side;
+    radius - (radius * radius - d * d).max(0.0).sqrt()
+}
+
+/// Color from the height `top` gives down to the tile's bottom edge, fading out from `from`.
+/// `None` leaves that part empty. Follows the tile's round corners.
+fn wash(
+    p: &Painter,
+    rect: Rect,
+    radius: f32,
+    c: &Paint,
+    from: f32,
+    top: impl Fn(f32) -> Option<f32>,
+) {
+    let rect = rect.shrink(1.0);
+    let n = (rect.width() / 2.0).ceil().max(2.0) as usize;
+    let mut line = Vec::new();
+    let mut mesh = egui::Mesh::default();
+    let mut before = false;
+    for i in 0..=n {
+        let x = egui::lerp(rect.x_range(), i as f32 / n as f32);
+        let Some(y) = top(x) else {
+            before = false;
+            continue;
+        };
+        let inset = curve(rect, radius, x);
+        let bottom = rect.bottom() - inset;
+        let y = y.clamp(rect.top() + inset, bottom);
+        line.push(pos2(x, y));
+        let k = mesh.vertices.len() as u32;
+        for y in [y, bottom] {
+            let faded = ((y - from) / (rect.bottom() - from).max(1.0)).clamp(0.0, 1.0);
+            let strength = 0.42 - 0.36 * faded;
+            mesh.colored_vertex(pos2(x, y), c.hue.gamma_multiply(strength));
+        }
+        if before {
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k, k + 1);
+        }
+        before = true;
+    }
+    p.add(mesh);
+    p.add(Shape::line(line, Stroke::new(2.0, c.hue)));
+}
+
 /// One tile. Returns the button that was clicked, if it has any.
 #[allow(clippy::too_many_arguments)]
 fn tile(
     ui: &Ui,
     painter: &Painter,
+    home: Rect,
     rect: Rect,
     radius: f32,
     t: &Tile,
@@ -573,76 +694,72 @@ fn tile(
     r: &egui::Response,
     editing: bool,
 ) -> Option<usize> {
+    let lively = !editing && f.opens.is_some() && r.hovered();
+    surface(painter, home, rect, radius, c, lively);
     let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    painter.rect_filled(rect, radius, c.fill);
-    let pad = (rect.height() * 0.1).clamp(10.0, 22.0) + (radius / 6.0).min(12.0);
+    let pad = (rect.height() * 0.09).clamp(10.0, 18.0) + (radius / 5.0).min(14.0);
     let inner = rect.shrink(pad);
     if inner.width() < 20.0 || inner.height() < 20.0 {
         return None;
     }
-    let small = (13.0 * volume.clamp(0.9, 1.2)).round();
-
-    // Reading a new value glides, so a fill, ring or number doesn't jump.
-    let live = match &f.body {
-        Body::Live {
-            value,
-            max,
-            history,
-            ..
-        } => {
-            let shown = widgets::tween(ui, id.with("value"), *value);
-            let top = max.unwrap_or_else(|| history.iter().copied().fold(1.0, f32::max));
-            Some((shown, top))
-        }
-        _ => None,
-    };
-    if t.style == Style::Fill
-        && let Some((shown, top)) = live
-    {
-        let mut level = rect;
-        level.min.y = rect.bottom() - rect.height() * (shown / top).clamp(0.0, 1.0);
-        painter
-            .with_clip_rect(level.intersect(painter.clip_rect()))
-            .rect_filled(rect, radius, c.soft);
-    }
-
-    let title = line(painter, &f.title, strong(), small, inner.width(), c.ink);
-    let below = inner.top() + title.size().y + 8.0;
-    painter.galley(inner.min, title, c.ink);
-    let body = Rect::from_min_max(pos2(inner.left(), below), inner.max);
+    let small = (13.0 * volume.clamp(0.9, 1.1)).round();
+    let title = format!("{}  {}", t.kind.icon(), f.title);
+    let title = line(painter, &title, strong(), small, inner.width(), c.dim);
+    let body = Rect::from_min_max(
+        pos2(inner.left(), inner.top() + title.size().y + 8.0),
+        inner.max,
+    );
+    let heading = |p: &Painter| p.galley(inner.min, title.clone(), c.dim);
     if body.height() < 12.0 {
+        heading(painter);
         return None;
     }
 
     match &f.body {
         Body::Live {
+            value,
+            max,
             history,
             fmt,
             detail,
-            ..
         } => {
-            let (shown, top) = live.unwrap_or_default();
+            // Reading a new value glides, so a level, ring or number doesn't jump.
+            let shown = widgets::tween(ui, id.with("value"), *value);
+            let top = max.unwrap_or_else(|| history.iter().copied().fold(1.0, f32::max));
             let (number, unit) = fmt(shown);
+            let fraction = (shown / top).clamp(0.0, 1.0);
+            let head = |p: &Painter| big(p, body, &number, &unit, detail, small, volume, c, rect);
             match t.style {
-                Style::Number | Style::Fill => {
-                    big(
-                        painter, body, &number, &unit, detail, small, volume, c.ink, false,
-                    );
+                Style::Fill => {
+                    let y = rect.bottom() - rect.height() * fraction;
+                    wash(painter, rect, radius, c, y, |_| Some(y));
+                    scale(painter, rect, radius, c);
+                    head(painter);
                 }
-                Style::Ring => ring(painter, body, shown / top, &number, &unit, c),
-                Style::Graph | Style::Bars => {
-                    let used = big(
-                        painter, body, &number, &unit, detail, small, volume, c.ink, true,
-                    );
+                Style::Number => {
+                    let used = head(painter);
+                    let mut rest = body;
+                    rest.min.y += used + 14.0;
+                    readings(painter, rest, history, *fmt, small, c, fraction);
+                }
+                Style::Ring => ring(painter, body, fraction, &number, &unit, detail, small, c),
+                Style::Graph => {
+                    let used = head(painter);
+                    let mut chart = rect;
+                    chart.min.y = body.top() + used + 10.0;
+                    if chart.height() >= 18.0 {
+                        let hover = r.hover_pos().filter(|_| !editing);
+                        graph(
+                            ui, painter, rect, radius, chart, history, top, c, hover, *fmt,
+                        );
+                    }
+                }
+                Style::Bars => {
+                    let used = head(painter);
                     let mut chart = body;
-                    chart.min.y += used + 6.0;
+                    chart.min.y += used + 10.0;
                     if chart.height() >= 10.0 {
-                        if t.style == Style::Bars {
-                            bars(painter, chart, history, top, c);
-                        } else {
-                            let hover = r.hover_pos().filter(|_| !editing);
-                            graph(ui, painter, chart, history, top, c, hover, *fmt);
-                        }
+                        bars(painter, chart, history, top, c);
                     }
                 }
             }
@@ -652,51 +769,71 @@ fn tile(
             unit,
             detail,
         } => {
-            big(
-                painter, body, number, unit, detail, small, volume, c.ink, false,
-            );
+            big(painter, body, number, unit, detail, small, volume, c, rect);
         }
         Body::Rows(rows) => list(painter, body, rows, small, c),
         Body::Status {
             icon,
             headline,
             detail,
+            alert,
         } => {
-            let size = (body.width() / 14.0)
-                .min(body.height() * 0.4)
-                .clamp(14.0, 30.0)
-                * volume.min(1.1);
-            let head = painter.layout(
-                format!("{icon}  {headline}"),
-                FontId::new(size.round(), strong()),
-                c.ink,
-                body.width(),
-            );
-            let text = painter.layout(
-                detail.clone(),
-                FontId::proportional(small),
-                c.ink,
-                body.width(),
-            );
-            let mut y = body.bottom();
+            let hue = if *alert {
+                readable(palette(ui.ctx()).warn, c.ink, c.fill, 3.2)
+            } else {
+                c.hue
+            };
+            // A badge beside the words where there's room for it.
+            let size = (body.height() * 0.8).min(56.0);
+            let badge = body.width() > 190.0;
+            let left = if badge { size + 12.0 } else { 0.0 };
+            let words = if badge {
+                headline.clone()
+            } else {
+                format!("{icon}  {headline}")
+            };
+            let width = body.width() - left;
+            let font = FontId::new((small * 1.25).round(), strong());
+            let head = painter.layout(words, font, c.ink, width);
+            // One problem to a line where they fit.
+            let lines = detail.split(" · ").count() as f32 * small * 1.4;
+            let detail = if body.height() >= size + lines {
+                detail.replace(" · ", "\n")
+            } else {
+                detail.clone()
+            };
+            let text = painter.layout(detail, FontId::proportional(small), c.dim, width);
             // The details only where they fit under the headline.
-            if head.size().y + 6.0 + text.size().y <= body.height() {
-                y -= text.size().y;
-                painter.galley(pos2(body.left(), y), text, c.ink);
-                y -= 6.0;
+            let with_text = head.size().y + 2.0 + text.size().y <= body.height();
+            let tall = head.size().y + if with_text { 2.0 + text.size().y } else { 0.0 };
+            let y = body.top() + ((size - tall) / 2.0).max(0.0);
+            if badge {
+                let at = body.min + vec2(size, size) / 2.0;
+                painter.circle_filled(at, size / 2.0, hue.gamma_multiply(0.18));
+                painter.text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    icon,
+                    FontId::proportional((size * 0.5).round()),
+                    hue,
+                );
             }
-            let top = (y - head.size().y).max(body.top());
-            painter.galley(pos2(body.left(), top), head, c.ink);
+            let below = y + head.size().y + 2.0;
+            painter.galley(pos2(body.left() + left, y), head, c.ink);
+            if with_text {
+                painter.galley(pos2(body.left() + left, below), text, c.dim);
+            }
         }
         Body::Buttons(list) => {
+            heading(painter);
             return buttons(ui, painter, body, list, small, radius, c, id, editing);
         }
     }
+    heading(painter);
     None
 }
 
-/// The big number, its unit and a detail line, at the top or the bottom of `area`. Returns
-/// the height they take.
+/// The number, its unit and a detail line, at the top of `area`. Returns the height they take.
 #[allow(clippy::too_many_arguments)]
 fn big(
     p: &Painter,
@@ -706,24 +843,22 @@ fn big(
     detail: &str,
     small: f32,
     volume: f32,
-    ink: Color32,
-    top: bool,
+    c: &Paint,
+    tile: Rect,
 ) -> f32 {
-    let display = || FontFamily::Name(DISPLAY.into());
     // Sized for the widest reading of this length, so it doesn't change size as digits do.
     let widest = "0".repeat(number.chars().count().max(2)) + unit;
     let probe = p
-        .layout_no_wrap(widest, FontId::new(100.0, display()), ink)
+        .layout_no_wrap(widest, FontId::new(100.0, strong()), c.ink)
         .size()
         .x
         / 100.0;
-    let share = if top { 0.42 } else { 0.8 };
-    let size =
-        (area.width() / probe).min(area.height() * share).min(190.0) * volume.min(1.0 / share);
+    let size = (tile.height() * 0.22).clamp(20.0, 56.0) * volume;
     let size = size.min(area.width() / probe).max(16.0).round();
-    let text = |t: &str, s: f32| p.layout_no_wrap(t.to_owned(), FontId::new(s, display()), ink);
-    let num = text(number, size);
-    let mark = text(unit, (size * 0.42).max(12.0).round());
+    let text =
+        |t: &str, s: f32, color| p.layout_no_wrap(t.to_owned(), FontId::new(s, strong()), color);
+    let num = text(number, size, c.ink);
+    let mark = text(unit, (size * 0.45).max(12.0).round(), c.dim);
     // How far down a line of text its letters stand.
     let base = |g: &egui::Galley| {
         let glyph = g.rows.first().and_then(|r| r.glyphs.first());
@@ -735,105 +870,205 @@ fn big(
         FontFamily::Proportional,
         small,
         area.width(),
-        ink,
+        c.dim,
     );
     // The font's line is taller than its digits; the difference would look like a gap.
-    let num_height = base(&num) + size * 0.14;
-    let with_sub = !detail.is_empty() && num_height + sub.size().y <= area.height();
-    let height = num_height + if with_sub { sub.size().y } else { 0.0 };
-    let y = if top {
-        area.top()
-    } else {
-        area.bottom() - height
-    };
-    let after = area.left() + num.size().x + size * 0.06;
-    p.galley(pos2(after, y + base(&num) - base(&mark)), mark, ink);
-    p.galley(pos2(area.left(), y), num, ink);
-    if with_sub {
-        p.galley(pos2(area.left(), y + num_height), sub, ink);
+    let above = (base(&num) - size * 0.76).max(0.0);
+    let height = base(&num) - above + size * 0.16;
+    let y = area.top() - above;
+    let after = area.left() + num.size().x + size * 0.08;
+    p.galley(pos2(after, y + base(&num) - base(&mark)), mark, c.dim);
+    p.galley(pos2(area.left(), y), num, c.ink);
+    if detail.is_empty() || height + sub.size().y > area.height() {
+        return height;
     }
-    height
+    let tall = sub.size().y;
+    p.galley(pos2(area.left(), area.top() + height), sub, c.dim);
+    height + tall
 }
 
-fn ring(p: &Painter, area: Rect, fraction: f32, number: &str, unit: &str, c: &Paint) {
-    let outer = area.width().min(area.height()) / 2.0;
-    let thick = (outer * 0.4).max(5.0);
-    let r = outer - thick / 2.0;
-    let center = area.center();
-    // A line, like the arc over it: a circle's stroke goes outside its radius.
-    let whole = (0..64).map(|i| center + r * egui::Vec2::angled(i as f32 / 64.0 * TAU));
-    p.add(Shape::closed_line(
-        whole.collect(),
-        Stroke::new(thick, c.soft),
-    ));
-    let sweep = fraction.clamp(0.0, 1.0) * TAU;
-    if sweep > 0.01 {
-        let n = (sweep * r / 3.0).ceil().max(2.0) as usize;
-        let at = |i: usize| {
-            let a = sweep * i as f32 / n as f32 - FRAC_PI_2;
-            center + r * vec2(a.cos(), a.sin())
-        };
-        p.add(Shape::line(
-            (0..=n).map(at).collect(),
-            Stroke::new(thick, c.ink),
-        ));
-    }
-    let size = ((r - thick / 2.0) * 0.8).round();
-    if size >= 10.0 {
-        let display = || FontFamily::Name(DISPLAY.into());
-        // Longer numbers, like 1023, shrink to stay inside.
-        let size = size.min(size * 2.4 / number.chars().count().max(1) as f32);
-        p.text(
-            center,
-            Align2::CENTER_CENTER,
-            number,
-            FontId::new(size.round(), display()),
-            c.ink,
-        );
-        if unit != "%" {
-            p.text(
-                center + vec2(0.0, size * 0.5),
-                Align2::CENTER_TOP,
-                unit,
-                FontId::proportional((size * 0.36).clamp(9.0, 16.0).round()),
+/// A meter, and the last minute in three numbers, at the bottom of `area` as far as they fit.
+fn readings(
+    p: &Painter,
+    area: Rect,
+    history: &VecDeque<f32>,
+    fmt: fn(f32) -> (String, String),
+    small: f32,
+    c: &Paint,
+    fraction: f32,
+) {
+    let words = small * 2.9;
+    let mut y = area.bottom();
+    if area.height() >= words + 28.0 && !history.is_empty() && area.width() >= 150.0 {
+        y -= words;
+        let low = history.iter().copied().fold(f32::MAX, f32::min);
+        let peak = history.iter().copied().fold(0.0, f32::max);
+        let average = history.iter().sum::<f32>() / history.len() as f32;
+        let step = area.width() / 3.0;
+        for (i, (name, v)) in [("Low", low), ("Average", average), ("Peak", peak)]
+            .into_iter()
+            .enumerate()
+        {
+            let x = area.left() + i as f32 * step;
+            let (number, unit) = fmt(v);
+            let space = if unit == "%" { "" } else { " " };
+            let value = line(
+                p,
+                &format!("{number}{space}{unit}"),
+                strong(),
+                small,
+                step - 6.0,
                 c.ink,
             );
+            let name = line(p, name, FontFamily::Proportional, small, step - 6.0, c.dim);
+            p.galley(pos2(x, y), name, c.dim);
+            p.galley(pos2(x, y + small * 1.4), value, c.ink);
+        }
+        y -= 14.0;
+    }
+    let tall = (y - area.top()).min(22.0);
+    if tall < 6.0 {
+        return;
+    }
+    let at = Rect::from_min_max(pos2(area.left(), y - tall), pos2(area.right(), y));
+    meter(p, at, fraction, c);
+}
+
+/// A row of small marks, lit up to `fraction`.
+fn meter(p: &Painter, area: Rect, fraction: f32, c: &Paint) {
+    // Whole points, so every mark is equally wide.
+    let step = (area.width() / 60.0).round().clamp(4.0, 6.0);
+    let n = ((area.width() / step) as usize).max(1);
+    for i in 0..n {
+        let on = (i as f32 + 0.5) / n as f32 <= fraction.max(1.0 / n as f32);
+        let mark = Rect::from_min_size(
+            pos2(area.left().round() + i as f32 * step, area.top().round()),
+            vec2(step - 3.0_f32.min(step / 2.0), area.height().round()),
+        );
+        p.rect_filled(mark, 1.0, if on { c.hue } else { c.soft });
+    }
+}
+
+/// Marks down the right side of a filled tile, every tenth of the way up.
+fn scale(p: &Painter, rect: Rect, radius: f32, c: &Paint) {
+    for i in 1..10 {
+        let y = rect.bottom() - rect.height() * i as f32 / 10.0;
+        let from_edge = (y - rect.top()).min(rect.bottom() - y);
+        if from_edge < radius {
+            continue;
+        }
+        let long = if i == 5 { 14.0 } else { 7.0 };
+        p.hline(
+            rect.right() - long..=rect.right() - 1.0,
+            y,
+            Stroke::new(1.0, c.dim),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ring(
+    p: &Painter,
+    area: Rect,
+    fraction: f32,
+    number: &str,
+    unit: &str,
+    detail: &str,
+    small: f32,
+    c: &Paint,
+) {
+    let mut area = area;
+    if area.height() >= 130.0 && !detail.is_empty() {
+        let text = line(
+            p,
+            detail,
+            FontFamily::Proportional,
+            small,
+            area.width(),
+            c.dim,
+        );
+        area.max.y -= text.size().y + 8.0;
+        let x = area.center().x - text.size().x / 2.0;
+        p.galley(pos2(x, area.max.y + 8.0), text, c.dim);
+    }
+    let outer = area.width().min(area.height()) / 2.0;
+    let thick = (outer * 0.15).max(4.0);
+    let r = outer - thick / 2.0;
+    let center = area.center();
+    // Open at the bottom, like a gauge.
+    let (from, whole) = (FRAC_PI_2 + 0.7, TAU - 1.4);
+    let arc = |part: f32, color: Color32| {
+        let n = (part * whole * r / 3.0).ceil().max(2.0) as usize;
+        let at =
+            |i: usize| center + r * egui::Vec2::angled(from + part * whole * i as f32 / n as f32);
+        p.add(Shape::line(
+            (0..=n).map(at).collect(),
+            Stroke::new(thick, color),
+        ));
+        for end in [at(0), at(n)] {
+            p.circle_filled(end, thick / 2.0, color);
+        }
+    };
+    arc(1.0, c.soft);
+    if fraction > 0.004 {
+        arc(fraction, c.hue);
+    }
+    let size = (r * 0.66).min(72.0);
+    if size < 10.0 {
+        return;
+    }
+    // Longer numbers, like 1023, shrink to stay inside.
+    let size = size.min(size * 2.6 / number.chars().count().max(1) as f32);
+    p.text(
+        center,
+        Align2::CENTER_CENTER,
+        number,
+        FontId::new(size.round(), strong()),
+        c.ink,
+    );
+    p.text(
+        center + vec2(0.0, r * 0.78),
+        Align2::CENTER_CENTER,
+        unit,
+        FontId::proportional((size * 0.36).clamp(9.0, 18.0).round()),
+        c.dim,
+    );
+}
+
+fn bars(p: &Painter, area: Rect, history: &VecDeque<f32>, top: f32, c: &Paint) {
+    let n = ((area.width() / 9.0) as usize).clamp(6, HISTORY);
+    let step = area.width() / n as f32;
+    let missing = n.saturating_sub(history.len());
+    let mut recent = history.iter().skip(history.len().saturating_sub(n));
+    let round = (step * 0.3).min(3.0);
+    for i in 0..n {
+        let x = area.left() + i as f32 * step;
+        let column = |h: f32| {
+            Rect::from_min_max(
+                pos2(x, area.bottom() - h),
+                pos2(x + step * 0.66, area.bottom()),
+            )
+        };
+        p.rect_filled(column(area.height()), round, c.soft);
+        if i >= missing
+            && let Some(v) = recent.next()
+        {
+            let h = ((v / top).clamp(0.0, 1.0) * area.height()).max(2.0);
+            // The latest stand out; older ones step back.
+            let age = 0.45 + 0.55 * (i + 1) as f32 / n as f32;
+            p.rect_filled(column(h), round, mix(c.fill, c.hue, age));
         }
     }
 }
 
-fn bars(p: &Painter, area: Rect, history: &VecDeque<f32>, top: f32, c: &Paint) {
-    let n = ((area.width() / 13.0) as usize).clamp(6, HISTORY);
-    let step = area.width() / n as f32;
-    let missing = n.saturating_sub(history.len());
-    let recent = history.iter().skip(history.len().saturating_sub(n));
-    for i in 0..n {
-        let x = area.left() + i as f32 * step;
-        let track = Rect::from_min_max(
-            pos2(x, area.bottom() - 2.0),
-            pos2(x + step - 3.0, area.bottom()),
-        );
-        p.rect_filled(track, 0.0, c.soft);
-    }
-    for (i, v) in recent.enumerate() {
-        let x = area.left() + (i + missing) as f32 * step;
-        let h = ((v / top).clamp(0.0, 1.0) * area.height()).max(2.0);
-        p.rect_filled(
-            Rect::from_min_max(
-                pos2(x, area.bottom() - h),
-                pos2(x + step - 3.0, area.bottom()),
-            ),
-            0.0,
-            c.ink,
-        );
-    }
-}
-
-/// The last minute as a line over a soft fill. Hovering shows the value at that moment.
+/// The last minute, edge to edge in the tile `rect` with its scale in `area`. Hovering shows
+/// the value at that moment.
 #[allow(clippy::too_many_arguments)]
 fn graph(
     ui: &Ui,
     p: &Painter,
+    rect: Rect,
+    radius: f32,
     area: Rect,
     history: &VecDeque<f32>,
     top: f32,
@@ -842,39 +1077,48 @@ fn graph(
     fmt: fn(f32) -> (String, String),
 ) {
     let step = area.width() / (HISTORY - 1) as f32;
-    let area = area.shrink2(vec2(0.0, 2.0));
-    let n = history.len();
-    let at = |i: usize| {
-        pos2(
-            area.right() - (n - 1 - i) as f32 * step,
-            area.bottom() - (history[i] / top).clamp(0.0, 1.0) * area.height(),
-        )
-    };
-    p.hline(area.x_range(), area.bottom(), Stroke::new(1.0, c.soft));
-    if n >= 2 {
-        let points: Vec<Pos2> = (0..n).map(at).collect();
-        let mut fill = egui::Mesh::default();
-        for (i, q) in points.iter().enumerate() {
-            fill.colored_vertex(*q, c.soft);
-            fill.colored_vertex(pos2(q.x, area.bottom()), c.soft);
-            if i > 0 {
-                let k = i as u32 * 2;
-                fill.add_triangle(k - 2, k - 1, k);
-                fill.add_triangle(k - 1, k, k + 1);
+    // The line keeps clear of the very bottom, where it would sit on the tile's edge.
+    let tall = area.height() - 6.0;
+    let height = |v: f32| area.top() + 1.0 + (1.0 - (v / top).clamp(0.0, 1.0)) * tall;
+    if area.height() >= 90.0 {
+        for part in [1.0, 0.75, 0.5, 0.25] {
+            let y = height(top * part);
+            p.hline(area.x_range().shrink(1.0), y, Stroke::new(1.0, c.soft));
+            if part == 1.0 || (part == 0.5 && area.width() >= 260.0) {
+                let (number, unit) = fmt(top * part);
+                let space = if unit == "%" { "" } else { " " };
+                let pad = 10.0 + curve(rect, radius, rect.right() - 10.0).min(radius / 5.0);
+                p.text(
+                    pos2(area.right() - pad, y + 3.0),
+                    Align2::RIGHT_TOP,
+                    format!("{number}{space}{unit}"),
+                    FontId::proportional(11.0),
+                    c.dim,
+                );
             }
         }
-        p.add(fill);
-        p.add(Shape::line(points, Stroke::new(3.0, c.ink)));
+    }
+    let n = history.len();
+    let at = |i: usize| pos2(area.right() - (n - 1 - i) as f32 * step, height(history[i]));
+    if n >= 2 {
+        wash(p, rect, radius, c, area.top(), |x| {
+            let i = (n - 1) as f32 - (area.right() - x) / step;
+            if i < 0.0 {
+                return None;
+            }
+            let (a, b) = (i.floor() as usize, (i.ceil() as usize).min(n - 1));
+            Some(egui::lerp(at(a).y..=at(b).y, i.fract()))
+        });
     }
     if let Some(h) = hover
-        && area.expand(6.0).contains(h)
+        && area.contains(h)
     {
         let age = ((area.right() - h.x) / step).round().max(0.0) as usize;
         if age < n {
             let i = n - 1 - age;
             let q = at(i);
-            p.vline(q.x, area.y_range(), Stroke::new(1.0, c.ink));
-            p.circle(q, 4.0, c.fill, Stroke::new(2.0, c.ink));
+            p.vline(q.x, area.y_range(), Stroke::new(1.0, c.dim));
+            p.circle(q, 4.0, c.fill, Stroke::new(2.0, c.hue));
             let (number, unit) = fmt(history[i]);
             let when = if age == 0 {
                 "now".into()
@@ -917,31 +1161,30 @@ fn list(p: &Painter, area: Rect, rows: &[Row], small: f32, c: &Paint) {
         used += need(r);
         fit += 1;
     }
-    // Room left over goes between the rows, up to a point. The list sits at the bottom, like
-    // the big numbers do.
-    let spare = ((area.height() - used).max(0.0) / fit.max(1) as f32).min(small * 3.0);
-    let mut y = area.bottom() - used - spare * fit.saturating_sub(1) as f32;
-    y = y.max(area.top());
+    // Room left over makes the meters taller, then goes between the rows.
+    let spare = (area.height() - used).max(0.0) / fit.max(1) as f32;
+    let tall = 6.0 + (spare * 0.4).min(16.0);
+    let spare = (spare - (tall - 6.0)).max(0.0).min(small * 3.0);
+    let mut y = area.top() + 4.0;
     for r in &rows[..fit] {
         let one = |text: &str, room| line(p, text, FontFamily::Proportional, small, room, c.ink);
+        let quiet = |text: &str, room| line(p, text, FontFamily::Proportional, small, room, c.dim);
         if stacked {
             p.galley(pos2(area.left(), y), one(&r.label, area.width()), c.ink);
             y += small * 1.4;
-            p.galley(pos2(area.left(), y), one(&r.value, area.width()), c.ink);
+            p.galley(pos2(area.left(), y), quiet(&r.value, area.width()), c.dim);
         } else {
             let least = width(&r.label).min(area.width() * 0.35);
-            let value = one(&r.value, area.width() - least - 10.0);
+            let value = quiet(&r.value, area.width() - least - 10.0);
             let label = one(&r.label, area.width() - value.size().x - 10.0);
-            p.galley(pos2(area.right() - value.size().x, y), value, c.ink);
+            p.galley(pos2(area.right() - value.size().x, y), value, c.dim);
             p.galley(pos2(area.left(), y), label, c.ink);
         }
         if let Some(f) = r.fraction {
-            let track =
-                Rect::from_min_size(pos2(area.left(), y + small * 1.4), vec2(area.width(), 6.0));
-            p.rect_filled(track, 0.0, c.soft);
-            let mut full = track;
-            full.set_width(track.width() * f.clamp(0.0, 1.0));
-            p.rect_filled(full, 0.0, c.ink);
+            let at = pos2(area.left(), y + small * 1.4 + 2.0);
+            let track = Rect::from_min_size(at, vec2(area.width(), tall));
+            meter(p, track, f.clamp(0.0, 1.0), c);
+            y += tall - 6.0;
         }
         y += height(r, 1.0) + spare;
     }
@@ -977,7 +1220,7 @@ fn buttons(
     let rows = (((area.height() + 6.0) / 36.0) as usize).clamp(1, list.len().div_ceil(cols));
     let size = vec2(
         (area.width() - 6.0 * (cols - 1) as f32) / cols as f32,
-        (area.height() - 6.0 * (rows - 1) as f32) / rows as f32,
+        ((area.height() - 6.0 * (rows - 1) as f32) / rows as f32).min(44.0),
     );
     let mut clicked = None;
     for (i, (glyph, label)) in list.iter().take(cols * rows).enumerate() {
@@ -995,7 +1238,7 @@ fn buttons(
             let r = ui.interact(rect, id.with(("button", i)), Sense::click());
             r.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label));
             let t = widgets::hover(ui, &r);
-            p.rect_filled(rect, corner, crate::mosaic::mix(c.soft, c.ink, t));
+            p.rect_filled(rect, corner, mix(c.soft, c.ink, t));
             if t > 0.5 {
                 ink = c.fill;
             }
@@ -1009,16 +1252,25 @@ fn buttons(
                 clicked = Some(i);
             }
         }
+        let mark = if ink == c.ink { c.hue } else { ink };
+        p.text(
+            rect.left_center() + vec2(10.0, 0.0),
+            Align2::LEFT_CENTER,
+            glyph,
+            FontId::proportional(small + 2.0),
+            mark,
+        );
+        let left = small + 18.0;
         let text = line(
             p,
-            &format!("{glyph}  {label}"),
-            strong(),
+            label,
+            FontFamily::Proportional,
             small,
-            size.x - 20.0,
+            size.x - left - 8.0,
             ink,
         );
         p.galley(
-            pos2(rect.left() + 10.0, rect.center().y - text.size().y / 2.0),
+            pos2(rect.left() + left, rect.center().y - text.size().y / 2.0),
             text,
             ink,
         );
@@ -1038,11 +1290,24 @@ pub fn thumbnail(p: &Painter, rect: Rect, m: &Mosaic, theme: &crate::theme::Pale
         )
         .shrink((m.gap / 6.0).clamp(0.5, 2.0));
         let radius = (m.corner / 5.0).min(r.height() / 2.0);
-        p.rect_filled(
+        let c = paint(colors[t.color.min(5) as usize], m.tint, m.depth, theme);
+        p.rect(
             r,
             radius,
-            paint(colors[t.color.min(5) as usize], theme.bg, m.depth).fill,
+            c.lit,
+            Stroke::new(1.0, mix(c.lit, c.ink, 0.15)),
+            StrokeKind::Inside,
         );
+        // A hint of what's on it, in its color.
+        let at = r.shrink(3.0 + radius * 0.3);
+        if t.style == Style::Ring {
+            let size = at.width().min(at.height()) / 2.0 - 1.0;
+            p.circle_stroke(r.center(), size.max(1.0), Stroke::new(2.0, c.hue));
+        } else {
+            let mut mark = at;
+            mark.min.y = at.bottom() - (at.height() * 0.45).max(2.0);
+            p.rect_filled(mark, 1.0, c.hue);
+        }
     }
 }
 

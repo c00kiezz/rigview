@@ -1,5 +1,5 @@
 //! Home as a mosaic: tiles on a 12 by 8 grid, six colors, and a few numbers that set the
-//! mood (corners, gaps, how loud the numbers are, how solid the tiles). This file is the
+//! mood (corners, gaps, how strong the color, how big the numbers, how solid the tiles). This file is the
 //! data and the grid's rules; `board` draws it and `customize` changes it.
 
 use eframe::egui::Color32;
@@ -108,11 +108,11 @@ impl Kind {
     fn color(self) -> u8 {
         match self {
             Kind::Processor | Kind::Unknown => 0,
-            Kind::Memory | Kind::Busiest => 1,
-            Kind::Temperatures | Kind::Actions => 2,
-            Kind::Network | Kind::Status => 3,
-            Kind::Drives | Kind::Restart => 4,
-            Kind::Graphics | Kind::Graphics2 => 5,
+            Kind::Memory | Kind::Status => 1,
+            Kind::Network | Kind::Graphics | Kind::Graphics2 => 2,
+            Kind::Actions | Kind::Busiest => 3,
+            Kind::Temperatures => 4,
+            Kind::Drives | Kind::Restart => 5,
         }
     }
 }
@@ -200,6 +200,8 @@ pub struct Mosaic {
     pub corner: f32,
     /// Space between tiles in points.
     pub gap: f32,
+    /// How much of its color a tile's surface takes, 1.0 being all of it.
+    pub tint: f32,
     /// The size of numbers, 1.0 being normal.
     pub volume: f32,
     /// How solid the tiles are, 1.0 hiding the background.
@@ -208,6 +210,7 @@ pub struct Mosaic {
 
 pub const CORNER: std::ops::RangeInclusive<f32> = 0.0..=90.0;
 pub const GAP: std::ops::RangeInclusive<f32> = 0.0..=28.0;
+pub const TINT: std::ops::RangeInclusive<f32> = 0.0..=1.0;
 pub const VOLUME: std::ops::RangeInclusive<f32> = 0.6..=1.4;
 pub const DEPTH: std::ops::RangeInclusive<f32> = 0.35..=1.0;
 
@@ -235,6 +238,7 @@ impl Mosaic {
         for (v, range, normal) in [
             (&mut self.corner, CORNER, 0.0),
             (&mut self.gap, GAP, 0.0),
+            (&mut self.tint, TINT, 0.1),
             (&mut self.volume, VOLUME, 1.0),
             (&mut self.depth, DEPTH, 1.0),
         ] {
@@ -272,8 +276,8 @@ impl Mosaic {
     /// The six colors in use.
     pub fn palette(&self, p: &theme::Palette) -> [Color32; 6] {
         if self.follow_theme {
-            let m = |t| mix(p.card, p.accent, t);
-            [p.accent, p.card, p.raised, m(0.25), m(0.5), m(0.12)]
+            let m = |t| mix(p.accent, p.text, t);
+            [p.accent, m(0.35), m(0.15), m(0.55), p.accent, p.muted]
         } else {
             self.colors.map(|[r, g, b]| Color32::from_rgb(r, g, b))
         }
@@ -347,30 +351,64 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
-/// What a tile is painted with.
+/// What a tile is painted with. The surface is quiet; the color goes to the data on it.
 #[derive(Clone, Copy)]
 pub struct Paint {
     pub fill: Color32,
-    /// Text and charts: black or white, whichever reads better.
+    /// The surface where the light falls on Home, and where it falls off.
+    pub lit: Color32,
+    pub shade: Color32,
+    /// Numbers and names: black or white, whichever reads better.
     pub ink: Color32,
-    /// Tracks, buttons and fills on the tile. Text on it still reads.
+    /// Details, quieter than `ink`.
+    pub dim: Color32,
+    /// Charts, meters and icons.
+    pub hue: Color32,
+    /// Tracks and buttons on the tile. Text on it still reads.
     pub soft: Color32,
 }
 
-pub fn paint(color: Color32, behind: Color32, depth: f32) -> Paint {
-    let fill = mix(behind, color, depth);
+/// `from` moved toward `to` until it stands out from `on` by `ratio`.
+pub fn readable(from: Color32, to: Color32, on: Color32, ratio: f32) -> Color32 {
+    (0..=20)
+        .map(|i| mix(from, to, i as f32 / 20.0))
+        .find(|c| contrast(*c, on) >= ratio)
+        .unwrap_or(to)
+}
+
+/// `tint` is how much of `color` the surface takes: 0.0 none, 1.0 all of it.
+pub fn paint(color: Color32, tint: f32, depth: f32, p: &theme::Palette) -> Paint {
+    let dark = contrast(Color32::WHITE, p.bg) > contrast(Color32::BLACK, p.bg);
+    let plain = if dark {
+        mix(p.bg, Color32::WHITE, 0.06)
+    } else {
+        Color32::WHITE
+    };
+    let fill = mix(p.bg, mix(plain, color, tint), depth);
     let (ink, other) = if contrast(Color32::BLACK, fill) >= contrast(Color32::WHITE, fill) {
         (Color32::BLACK, Color32::WHITE)
     } else {
         (Color32::WHITE, Color32::BLACK)
     };
-    let toward = mix(fill, ink, 0.16);
-    let soft = if contrast(ink, toward) >= 4.5 {
-        toward
-    } else {
-        mix(fill, other, 0.22)
+    // The light only goes as far as the text on it stays easy to read.
+    let light = |to: Color32, t: f32| {
+        let c = mix(fill, to, t);
+        if contrast(ink, c) >= 4.5 { c } else { fill }
     };
-    Paint { fill, ink, soft }
+    let toward = mix(fill, ink, 0.1);
+    Paint {
+        fill,
+        lit: light(Color32::WHITE, 0.055),
+        shade: light(Color32::BLACK, if dark { 0.2 } else { 0.03 }),
+        ink,
+        dim: readable(mix(fill, ink, 0.6), ink, fill, 5.0),
+        hue: readable(color, ink, fill, 3.2),
+        soft: if contrast(ink, toward) >= 4.5 {
+            toward
+        } else {
+            mix(fill, other, 0.22)
+        },
+    }
 }
 
 /// A named set of six colors.
@@ -392,23 +430,23 @@ const fn six(c: [u32; 6]) -> [Rgb; 6] {
 pub const PALETTES: [Colors; 5] = [
     Colors {
         name: "Harbour",
-        colors: six([0x143A63, 0xF6B4C6, 0xF6D748, 0x4FB0DB, 0xF1EDF7, 0xC9283A]),
+        colors: six([0x5B9DF5, 0x45C4D6, 0x5FD0A0, 0xE8B765, 0xEE7F6A, 0xA9B8CC]),
     },
     Colors {
         name: "Orchard",
-        colors: six([0x1D4B2C, 0xC9E265, 0xFF9166, 0xF1F6E2, 0x74203F, 0xF8C5D3]),
+        colors: six([0x8FC65A, 0xD3CE62, 0x4FB58A, 0xF0A35C, 0xE8739A, 0xB9C2A6]),
     },
     Colors {
         name: "Arcade",
-        colors: six([0x35249B, 0xFF66A8, 0xFFD444, 0x42D3B2, 0x120F40, 0xECE5FF]),
+        colors: six([0x8B7CFF, 0xFF6FB5, 0x4FD8C4, 0xFFC95C, 0xFF7A5C, 0xA8A2D8]),
     },
     Colors {
         name: "Fog",
-        colors: six([0x3B4B5B, 0xC8D2DB, 0xE8ECF0, 0xA7B5C2, 0xFFFFFF, 0x1D2833]),
+        colors: six([0x8CA3BA, 0xA9B9C7, 0x7F97A3, 0xC7BFAE, 0xC79A86, 0x9AA5AF]),
     },
     Colors {
         name: "Late",
-        colors: six([0x141935, 0x232C5C, 0x37469A, 0x1B2146, 0xAEB8F5, 0x0D1024]),
+        colors: six([0x7C8CF0, 0xA3A9F7, 0x5E7BE0, 0xC0A6F2, 0xE58FB4, 0x8A93B8]),
     },
 ];
 
@@ -419,6 +457,7 @@ pub struct Setup {
     palette: usize,
     corner: f32,
     gap: f32,
+    tint: f32,
     volume: f32,
     tiles: &'static [(Kind, [u8; 4], Style, u8)],
 }
@@ -443,6 +482,7 @@ impl Setup {
             follow_theme: false,
             corner: self.corner,
             gap: self.gap,
+            tint: self.tint,
             volume: self.volume,
             depth: 1.0,
         }
@@ -459,99 +499,105 @@ pub const SETUPS: [Setup; 6] = [
         name: "Everyday",
         hint: "A bit of everything",
         palette: 0,
-        corner: 0.0,
-        gap: 0.0,
+        corner: 14.0,
+        gap: 8.0,
+        tint: 0.1,
         volume: 1.0,
         tiles: &[
-            (Processor, [0, 0, 5, 4], Number, 0),
+            (Processor, [0, 0, 5, 4], Graph, 0),
             (Memory, [5, 0, 4, 4], Fill, 1),
-            (Temperatures, [9, 0, 3, 4], Number, 5),
-            (Drives, [0, 4, 5, 4], Number, 4),
-            (Network, [5, 4, 3, 4], Graph, 3),
-            (Actions, [8, 4, 4, 2], Number, 2),
-            (Status, [8, 6, 4, 2], Number, 0),
+            (Temperatures, [9, 0, 3, 4], Number, 4),
+            (Drives, [0, 4, 5, 4], Number, 5),
+            (Network, [5, 4, 3, 4], Graph, 2),
+            (Actions, [8, 4, 4, 2], Number, 3),
+            (Status, [8, 6, 4, 2], Number, 2),
         ],
     },
     Setup {
         name: "Gaming",
         hint: "Graphics and heat first",
         palette: 2,
-        corner: 28.0,
+        corner: 24.0,
         gap: 10.0,
-        volume: 1.0,
+        tint: 0.2,
+        volume: 1.1,
         tiles: &[
             (Graphics, [0, 0, 6, 5], Ring, 1),
             (Processor, [6, 0, 6, 3], Graph, 0),
-            (Temperatures, [6, 3, 3, 2], Number, 2),
-            (Network, [9, 3, 3, 2], Number, 3),
-            (Memory, [0, 5, 4, 3], Bars, 5),
-            (Actions, [4, 5, 4, 3], Number, 2),
-            (Status, [8, 5, 4, 3], Number, 4),
+            (Temperatures, [6, 3, 3, 2], Number, 4),
+            (Network, [9, 3, 3, 2], Number, 2),
+            (Memory, [0, 5, 4, 3], Bars, 0),
+            (Actions, [4, 5, 4, 3], Number, 3),
+            (Status, [8, 5, 4, 3], Number, 2),
         ],
     },
     Setup {
         name: "Work",
         hint: "Drives, buttons, restart",
         palette: 3,
-        corner: 6.0,
-        gap: 6.0,
-        volume: 1.0,
+        corner: 4.0,
+        gap: 4.0,
+        tint: 0.08,
+        volume: 0.9,
         tiles: &[
-            (Drives, [0, 0, 7, 4], Number, 4),
-            (Restart, [7, 0, 5, 2], Number, 0),
-            (Actions, [7, 2, 5, 2], Number, 2),
-            (Processor, [0, 4, 4, 4], Graph, 2),
+            (Drives, [0, 0, 7, 4], Number, 0),
+            (Restart, [7, 0, 5, 2], Number, 3),
+            (Actions, [7, 2, 5, 2], Number, 1),
+            (Processor, [0, 4, 4, 4], Graph, 0),
             (Memory, [4, 4, 4, 4], Number, 1),
-            (Status, [8, 4, 4, 4], Number, 3),
+            (Status, [8, 4, 4, 4], Number, 2),
         ],
     },
     Setup {
         name: "Minimal",
-        hint: "Two giant numbers",
+        hint: "Two big readings",
         palette: 1,
         corner: 0.0,
-        gap: 0.0,
-        volume: 1.3,
+        gap: 2.0,
+        tint: 0.06,
+        volume: 1.4,
         tiles: &[
-            (Processor, [0, 0, 7, 8], Number, 1),
-            (Memory, [7, 0, 5, 5], Fill, 0),
-            (Status, [7, 5, 5, 3], Number, 5),
+            (Processor, [0, 0, 7, 8], Graph, 0),
+            (Memory, [7, 0, 5, 5], Number, 2),
+            (Status, [7, 5, 5, 3], Number, 1),
         ],
     },
     Setup {
         name: "Pebbles",
         hint: "Round and spaced out",
         palette: 4,
-        corner: 90.0,
-        gap: 14.0,
+        corner: 64.0,
+        gap: 16.0,
+        tint: 0.22,
         volume: 1.0,
         tiles: &[
-            (Processor, [0, 0, 4, 4], Ring, 4),
-            (Graphics, [4, 0, 4, 4], Ring, 2),
-            (Memory, [8, 0, 4, 4], Ring, 4),
-            (Network, [0, 4, 4, 4], Number, 2),
-            (Temperatures, [4, 4, 4, 4], Number, 1),
-            (Restart, [8, 4, 4, 4], Number, 2),
+            (Processor, [0, 0, 4, 4], Ring, 0),
+            (Graphics, [4, 0, 4, 4], Ring, 3),
+            (Memory, [8, 0, 4, 4], Ring, 1),
+            (Network, [0, 4, 4, 4], Graph, 2),
+            (Temperatures, [4, 4, 4, 4], Number, 4),
+            (Drives, [8, 4, 4, 4], Number, 5),
         ],
     },
     Setup {
         name: "Everything",
         hint: "All ten tiles",
         palette: 0,
-        corner: 2.0,
-        gap: 3.0,
+        corner: 8.0,
+        gap: 5.0,
+        tint: 0.1,
         volume: 0.85,
         tiles: &[
             (Processor, [0, 0, 3, 2], Graph, 0),
-            (Graphics, [3, 0, 3, 2], Bars, 5),
+            (Graphics, [3, 0, 3, 2], Graph, 2),
             (Memory, [6, 0, 3, 2], Fill, 1),
-            (Network, [9, 0, 3, 2], Graph, 3),
-            (Temperatures, [0, 2, 3, 3], Number, 2),
-            (Drives, [3, 2, 5, 3], Number, 4),
+            (Network, [9, 0, 3, 2], Bars, 2),
+            (Temperatures, [0, 2, 3, 3], Number, 4),
+            (Drives, [3, 2, 5, 3], Number, 5),
             (Busiest, [8, 2, 4, 3], Number, 0),
-            (Actions, [0, 5, 5, 3], Number, 5),
-            (Status, [5, 5, 4, 3], Number, 3),
-            (Restart, [9, 5, 3, 3], Number, 4),
+            (Actions, [0, 5, 5, 3], Number, 3),
+            (Status, [5, 5, 4, 3], Number, 1),
+            (Restart, [9, 5, 3, 3], Number, 5),
         ],
     },
 ];
@@ -559,22 +605,6 @@ pub const SETUPS: [Setup; 6] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn touching_tiles_have_different_colors() {
-        for s in &SETUPS {
-            for a in s.mosaic().tiles {
-                for b in s.mosaic().tiles {
-                    let side = |a: u8, a_len: u8, b: u8, b_len: u8| a < b + b_len && b < a + a_len;
-                    let right = a.x + a.w == b.x && side(a.y, a.h, b.y, b.h);
-                    let under = a.y + a.h == b.y && side(a.x, a.w, b.x, b.w);
-                    if s.gap < 4.0 && (right || under) {
-                        assert_ne!(a.color, b.color, "{}: {a:?} and {b:?}", s.name);
-                    }
-                }
-            }
-        }
-    }
 
     fn tidy(tiles: &[Tile]) {
         for (i, a) in tiles.iter().enumerate() {
@@ -661,18 +691,23 @@ mod tests {
     }
 
     #[test]
-    fn text_reads_on_every_color_at_every_depth() {
-        let steps = [0u8, 51, 102, 118, 153, 204, 255];
-        for r in steps {
-            for g in steps {
-                for b in steps {
-                    for behind in [0x0A, 0x20, 0xF3] {
-                        for depth in [0.35, 0.7, 1.0] {
-                            let c = Color32::from_rgb(r, g, b);
-                            let p = paint(c, Color32::from_gray(behind), depth);
-                            assert!(contrast(p.ink, p.fill) >= 4.5, "{c:?}");
-                            assert!(contrast(p.ink, p.soft) >= 4.5, "{c:?} soft");
+    fn everything_reads_on_every_color() {
+        let steps = [0u8, 64, 118, 153, 204, 255];
+        let palettes = theme::Look::ALL.map(|l| theme::palettes(l, theme::Accent::default()));
+        for color in steps
+            .iter()
+            .flat_map(|r| steps.iter().map(move |g| (r, g)))
+            .flat_map(|(r, g)| steps.iter().map(move |b| Color32::from_rgb(*r, *g, *b)))
+        {
+            for theme in palettes.iter().flatten() {
+                for tint in [0.0, 0.1, 0.5, 1.0] {
+                    for depth in [0.35, 1.0] {
+                        let p = paint(color, tint, depth, theme);
+                        for on in [p.fill, p.lit, p.shade, p.soft] {
+                            assert!(contrast(p.ink, on) >= 4.5, "{color:?} {tint} {depth}");
                         }
+                        assert!(contrast(p.dim, p.fill) >= 4.5, "{color:?} dim");
+                        assert!(contrast(p.hue, p.fill) >= 3.0, "{color:?} hue");
                     }
                 }
             }

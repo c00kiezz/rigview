@@ -179,6 +179,7 @@ impl Stats {
                     },
                     headline: headline.into(),
                     detail,
+                    alert: matches!(level, Level::Bad | Level::Warn),
                 }
             }
             Kind::Restart => {

@@ -2,7 +2,7 @@
 
 A fast, open-source control panel for your PC: live system stats, disk usage, file search and cleanup, in one lightweight native app written in Rust.
 
-![Rigview's Home page: a mosaic of colored tiles with processor and memory use, temperatures, drives, network and quick actions](docs/home.png)
+![Rigview's Home page: softly lit tiles with processor and memory use, temperatures, drives, network and quick actions](docs/home.png)
 
 ## Download
 
@@ -17,7 +17,7 @@ Rigview runs on Windows 10 and 11.
 | Page | What it does |
 |------|--------------|
 | **Home** | A mosaic of live tiles: processor, memory, graphics, network, drives, temperatures (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running), the busiest apps, quick actions, status and last restart |
-| **Customize** (on Home) | Change Home while you look at it. Start from one of six setups, or drag, resize, add and remove tiles on a grid that keeps everything tidy. Show a tile as a number, graph, ring, bars or fill. Four sliders set the shape, spacing, number size and see-through, and there are five color sets, your own colors, or your theme's. The same panel holds the Windows quick actions, warning limits, themes, accent color, text size, compact layout, reduce motion and which pages show. Undo takes back any change to Home, and you can save your setups under a name and export them to a file for another PC |
+| **Customize** (on Home) | Change Home while you look at it. Start from one of six setups, or drag, resize, add and remove tiles on a grid that keeps everything tidy. Show a tile as a number, graph, ring, bars or fill. Five sliders set the shape, spacing, color strength, number size and see-through, and there are five color sets, your own colors, or your theme's. The same panel holds the Windows quick actions, warning limits, themes, accent color, text size, compact layout, reduce motion and which pages show. Undo takes back any change to Home, and you can save your setups under a name and export them to a file for another PC |
 | **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, size, date and type, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
 | **Apps** | What's running grouped by app, with End task; switch startup apps on and off; every installed app with its size and Uninstall; and app updates in one click |
 | **Health** | Whether your drives are healthy and your battery is worn, how long since the last restart, Windows updates waiting or needing a restart, and CPU, memory and temperature over the last 24 hours |
@@ -81,7 +81,7 @@ cargo run --release
 
 The Tweaks page uses the settings and Windows defaults documented by [Win11Debloat](https://github.com/Raphire/Win11Debloat) and [winutil](https://github.com/ChrisTitusTech/winutil), both MIT licensed. Rigview has its own implementation and is not affiliated with either.
 
-The Graphite, Midnight and Sand themes use [Inter](https://github.com/rsms/inter), [Manrope](https://github.com/googlefonts/manrope) and [IBM Plex Sans](https://github.com/IBM/plex). Home's big numbers use [Bricolage Grotesque](https://github.com/ateliertriay/bricolage). All are under the SIL Open Font License 1.1 (see [assets/fonts](assets/fonts)).
+The Graphite, Midnight and Sand themes use [Inter](https://github.com/rsms/inter), [Manrope](https://github.com/googlefonts/manrope) and [IBM Plex Sans](https://github.com/IBM/plex), all under the SIL Open Font License 1.1 (see [assets/fonts](assets/fonts)).
 
 ## License
 

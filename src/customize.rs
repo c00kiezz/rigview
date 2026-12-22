@@ -9,7 +9,7 @@ use egui_phosphor::regular as icon;
 
 use crate::actions::Actions;
 use crate::board::{self, Editor};
-use crate::mosaic::{CORNER, DEPTH, GAP, Kind, Mosaic, PALETTES, SETUPS, Style, VOLUME};
+use crate::mosaic::{CORNER, DEPTH, GAP, Kind, Mosaic, PALETTES, SETUPS, Style, TINT, VOLUME};
 use crate::settings::SettingsPage;
 use crate::theme::{self, SEMIBOLD, palette};
 use crate::tray::Tray;
@@ -159,7 +159,8 @@ fn look(
     title(ui, "Set the mood");
     mood(ui, "Shape", ("Sharp", "Round"), &mut m.corner, CORNER);
     mood(ui, "Space", ("Touching", "Apart"), &mut m.gap, GAP);
-    mood(ui, "Volume", ("Quiet", "Loud"), &mut m.volume, VOLUME);
+    mood(ui, "Color", ("A hint", "Bold"), &mut m.tint, TINT);
+    mood(ui, "Numbers", ("Small", "Large"), &mut m.volume, VOLUME);
     mood(ui, "Depth", ("See-through", "Solid"), &mut m.depth, DEPTH);
 
     title(ui, "Colors");
@@ -204,6 +205,7 @@ fn look(
         }
         exact(ui, "Corner radius", &mut m.corner, CORNER, 1.0, " px");
         exact(ui, "Space between tiles", &mut m.gap, GAP, 1.0, " px");
+        exact(ui, "Color strength", &mut m.tint, TINT, 100.0, "%");
         exact(ui, "Number size", &mut m.volume, VOLUME, 100.0, "%");
         exact(ui, "Tile opacity", &mut m.depth, DEPTH, 100.0, "%");
     });
