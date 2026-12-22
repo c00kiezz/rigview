@@ -208,7 +208,8 @@ pub struct Mosaic {
     pub depth: f32,
 }
 
-pub const CORNER: std::ops::RangeInclusive<f32> = 0.0..=90.0;
+/// Rounder than this, tiles turn into bubbles that waste their corners.
+pub const CORNER: std::ops::RangeInclusive<f32> = 0.0..=28.0;
 pub const GAP: std::ops::RangeInclusive<f32> = 0.0..=28.0;
 pub const TINT: std::ops::RangeInclusive<f32> = 0.0..=1.0;
 pub const VOLUME: std::ops::RangeInclusive<f32> = 0.6..=1.4;
@@ -566,7 +567,7 @@ pub const SETUPS: [Setup; 6] = [
         name: "Pebbles",
         hint: "Round and spaced out",
         palette: 4,
-        corner: 64.0,
+        corner: 28.0,
         gap: 16.0,
         tint: 0.22,
         volume: 1.0,
