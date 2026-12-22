@@ -340,7 +340,8 @@ pub fn show<'a>(
             glide("h", t.h),
         );
         let paint = paint(colors[t.color.min(5) as usize], m.tint, m.depth, p);
-        let radius = m.corner.min(rect.width().min(rect.height()) / 2.0);
+        // Small tiles get less, so they keep their shape.
+        let radius = m.corner.min(rect.width().min(rect.height()) / 4.0);
         let floating = held.and_then(|(k, f)| f.filter(|_| k == t.kind));
         if let Some((x, y)) = floating {
             // Where it lands when let go.
@@ -629,7 +630,18 @@ fn surface(p: &Painter, home: Rect, rect: Rect, radius: f32, c: &Paint, lively: 
 
 /// How far the tile's top and bottom edges curve in at `x`.
 fn curve(rect: Rect, radius: f32, x: f32) -> f32 {
-    let from_side = (x - rect.left()).min(rect.right() - x).max(0.0);
+    inset((x - rect.left()).min(rect.right() - x), radius)
+}
+
+/// The part of the tile's width that's inside its edge at height `y`.
+fn across(rect: Rect, radius: f32, y: f32) -> egui::Rangef {
+    let side = inset((y - rect.top()).min(rect.bottom() - y), radius);
+    rect.x_range().shrink(side + 1.0)
+}
+
+/// How far a round corner curves in, this far along the edge from its end.
+fn inset(from_side: f32, radius: f32) -> f32 {
+    let from_side = from_side.max(0.0);
     if from_side >= radius {
         return 0.0;
     }
@@ -769,7 +781,13 @@ fn tile(
             unit,
             detail,
         } => {
-            big(painter, body, number, unit, detail, small, volume, c, rect);
+            // Sits at the bottom, under the name. Drawn out of sight first for its height.
+            let draw =
+                |p: &Painter, area| big(p, area, number, unit, detail, small, volume, c, rect);
+            let tall = draw(&painter.with_clip_rect(Rect::NOTHING), body).ceil() + 1.0;
+            let mut area = body;
+            area.min.y = (body.bottom() - tall).max(body.top());
+            draw(painter, area);
         }
         Body::Rows(rows) => list(painter, body, rows, small, c),
         Body::Status {
@@ -806,9 +824,11 @@ fn tile(
             // The details only where they fit under the headline.
             let with_text = head.size().y + 2.0 + text.size().y <= body.height();
             let tall = head.size().y + if with_text { 2.0 + text.size().y } else { 0.0 };
-            let y = body.top() + ((size - tall) / 2.0).max(0.0);
+            let block = if badge { size.max(tall) } else { tall };
+            let top = (body.bottom() - block).max(body.top());
+            let y = top + ((block - tall) / 2.0).max(0.0);
             if badge {
-                let at = body.min + vec2(size, size) / 2.0;
+                let at = pos2(body.left() + size / 2.0, top + block / 2.0);
                 painter.circle_filled(at, size / 2.0, hue.gamma_multiply(0.18));
                 painter.text(
                     at,
@@ -936,14 +956,19 @@ fn readings(
 
 /// A row of small marks, lit up to `fraction`.
 fn meter(p: &Painter, area: Rect, fraction: f32, c: &Paint) {
-    // Whole points, so every mark is equally wide.
-    let step = (area.width() / 60.0).round().clamp(4.0, 6.0);
-    let n = ((area.width() / step) as usize).max(1);
+    // Whole points, so every mark is equally wide, in the size that ends nearest the right edge.
+    let wide = |step: f32| (step * 0.55).round();
+    let left_over = |step: f32| (area.width() + step - wide(step)) % step;
+    let step = [6.0, 5.0]
+        .into_iter()
+        .min_by(|a, b| left_over(*a).total_cmp(&left_over(*b)))
+        .unwrap_or(5.0);
+    let n = (((area.width() + step - wide(step)) / step) as usize).max(1);
     for i in 0..n {
         let on = (i as f32 + 0.5) / n as f32 <= fraction.max(1.0 / n as f32);
         let mark = Rect::from_min_size(
             pos2(area.left().round() + i as f32 * step, area.top().round()),
-            vec2(step - 3.0_f32.min(step / 2.0), area.height().round()),
+            vec2(wide(step), area.height().round()),
         );
         p.rect_filled(mark, 1.0, if on { c.hue } else { c.soft });
     }
@@ -1080,26 +1105,34 @@ fn graph(
     // The line keeps clear of the very bottom, where it would sit on the tile's edge.
     let tall = area.height() - 6.0;
     let height = |v: f32| area.top() + 1.0 + (1.0 - (v / top).clamp(0.0, 1.0)) * tall;
+    let n = history.len();
+    let at = |i: usize| pos2(area.right() - (n - 1 - i) as f32 * step, height(history[i]));
     if area.height() >= 90.0 {
         for part in [1.0, 0.75, 0.5, 0.25] {
             let y = height(top * part);
-            p.hline(area.x_range().shrink(1.0), y, Stroke::new(1.0, c.soft));
-            if part == 1.0 || (part == 0.5 && area.width() >= 260.0) {
-                let (number, unit) = fmt(top * part);
-                let space = if unit == "%" { "" } else { " " };
-                let pad = 10.0 + curve(rect, radius, rect.right() - 10.0).min(radius / 5.0);
-                p.text(
-                    pos2(area.right() - pad, y + 3.0),
-                    Align2::RIGHT_TOP,
-                    format!("{number}{space}{unit}"),
-                    FontId::proportional(11.0),
-                    c.dim,
-                );
+            p.hline(across(rect, radius, y), y, Stroke::new(1.0, c.soft));
+            if part != 1.0 && (part != 0.5 || area.width() < 260.0) {
+                continue;
+            }
+            let (number, unit) = fmt(top * part);
+            let space = if unit == "%" { "" } else { " " };
+            let font = FontId::proportional(11.0);
+            let text = p.layout_no_wrap(format!("{number}{space}{unit}"), font, c.dim);
+            // On the right, or on the left if the line runs through there, or not at all.
+            let inside = across(rect, radius, y + text.size().y).shrink(10.0);
+            let spot = [inside.max - text.size().x, inside.min]
+                .map(|x| Rect::from_min_size(pos2(x, y + 3.0), text.size()))
+                .into_iter()
+                .find(|spot| {
+                    let near = spot.expand2(vec2(step + 2.0, 3.0));
+                    let mut points = (0..n).map(at).filter(|q| near.x_range().contains(q.x));
+                    points.all(|q| !near.y_range().contains(q.y))
+                });
+            if let Some(spot) = spot {
+                p.galley(spot.min, text, c.dim);
             }
         }
     }
-    let n = history.len();
-    let at = |i: usize| pos2(area.right() - (n - 1 - i) as f32 * step, height(history[i]));
     if n >= 2 {
         wash(p, rect, radius, c, area.top(), |x| {
             let i = (n - 1) as f32 - (area.right() - x) / step;
@@ -1117,7 +1150,8 @@ fn graph(
         if age < n {
             let i = n - 1 - age;
             let q = at(i);
-            p.vline(q.x, area.y_range(), Stroke::new(1.0, c.dim));
+            let bottom = area.bottom() - curve(rect, radius, q.x);
+            p.vline(q.x, area.top()..=bottom, Stroke::new(1.0, c.dim));
             p.circle(q, 4.0, c.fill, Stroke::new(2.0, c.hue));
             let (number, unit) = fmt(history[i]);
             let when = if age == 0 {
@@ -1163,7 +1197,7 @@ fn list(p: &Painter, area: Rect, rows: &[Row], small: f32, c: &Paint) {
     }
     // Room left over makes the meters taller, then goes between the rows.
     let spare = (area.height() - used).max(0.0) / fit.max(1) as f32;
-    let tall = 6.0 + (spare * 0.4).min(16.0);
+    let tall = 6.0 + (spare * 0.4).min(if fit == 1 { 40.0 } else { 18.0 });
     let spare = (spare - (tall - 6.0)).max(0.0).min(small * 3.0);
     let mut y = area.top() + 4.0;
     for r in &rows[..fit] {
@@ -1323,6 +1357,22 @@ mod tests {
     fn place(m: &Mosaic, kind: Kind) -> (u8, u8, u8, u8) {
         let t = m.get(kind).unwrap();
         (t.x, t.y, t.w, t.h)
+    }
+
+    #[test]
+    fn lines_stay_inside_round_corners() {
+        let tile = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 100.0));
+        assert_eq!(across(tile, 28.0, 70.0), tile.x_range().shrink(1.0));
+        for y in [20.0, 25.0, 40.0, 100.0, 119.0, 120.0] {
+            let part = across(tile, 28.0, y);
+            for x in [part.min, part.max] {
+                let corner = pos2(
+                    x.clamp(tile.left() + 28.0, tile.right() - 28.0),
+                    y.clamp(tile.top() + 28.0, tile.bottom() - 28.0),
+                );
+                assert!(corner.distance(pos2(x, y)) <= 28.01, "{x} {y}");
+            }
+        }
     }
 
     #[test]
