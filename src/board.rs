@@ -148,6 +148,12 @@ impl Editor {
                 let (min_w, min_h) = t.kind.min();
                 let w = cell(t.w as f32 + x - from_x, cols - t.x as f32).max(min_w);
                 let ht = cell(t.h as f32 + y - from_y, rows - t.y as f32).max(min_h);
+                // Never a single cell: it stays two high, or two wide on the last row.
+                let (w, ht) = match (w, ht) {
+                    (1, 1) if t.y + 1 < ROWS => (1, 2),
+                    (1, 1) => (2, 1),
+                    other => other,
+                };
                 [(w, ht), (w, t.h), (t.w, ht)]
                     .into_iter()
                     .find_map(|(w, h2)| settle(&h.start, Tile { w, h: h2, ..t }))
@@ -466,23 +472,22 @@ pub fn show<'a>(
                     }
                     r
                 };
-                if round(
-                    rect.right_top() + vec2(-inset, inset),
-                    "Remove",
-                    icon::X,
-                    Sense::click(),
-                )
-                .clicked()
-                {
+                // Side by side where they'd overlap one above the other.
+                let low = rect.height() < 2.0 * inset + 30.0;
+                let (close, grip) = if low {
+                    let end = pos2(rect.right() - inset, rect.center().y);
+                    (end - vec2(31.0, 0.0), end)
+                } else {
+                    (
+                        rect.right_top() + vec2(-inset, inset),
+                        rect.right_bottom() - vec2(inset, inset),
+                    )
+                };
+                if round(close, "Remove", icon::X, Sense::click()).clicked() {
                     remove = Some(t.kind);
                 }
-                let corner = round(
-                    rect.right_bottom() - vec2(inset, inset),
-                    "Resize",
-                    icon::ARROWS_OUT_SIMPLE,
-                    Sense::drag(),
-                )
-                .on_hover_cursor(CursorIcon::ResizeNwSe);
+                let corner = round(grip, "Resize", icon::ARROWS_OUT_SIMPLE, Sense::drag())
+                    .on_hover_cursor(CursorIcon::ResizeNwSe);
                 if corner.drag_started() {
                     resize = ui.input(|i| i.pointer.press_origin()).map(|at| (t, at));
                 }
@@ -709,14 +714,41 @@ fn tile(
     let lively = !editing && f.opens.is_some() && r.hovered();
     surface(painter, home, rect, radius, c, lively);
     let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let pad = (rect.height() * 0.09).clamp(10.0, 18.0) + (radius / 5.0).min(14.0);
+    let short = rect.width().min(rect.height());
+    let pad = (short * 0.09).clamp(6.0, 18.0) + radius / 5.0;
     let inner = rect.shrink(pad);
-    if inner.width() < 20.0 || inner.height() < 20.0 {
+    if inner.width() < 20.0 || inner.height() < 14.0 {
+        // No room to say anything, but it can still show what it is.
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            t.kind.icon(),
+            FontId::proportional((short * 0.5).min(18.0)),
+            c.dim,
+        );
         return None;
     }
     let small = (13.0 * volume.clamp(0.9, 1.1)).round();
+    if inner.height() < small * 4.6 {
+        return slim(
+            ui, painter, rect, inner, radius, t, f, c, volume, id, editing,
+        );
+    }
     let title = format!("{}  {}", t.kind.icon(), f.title);
-    let title = line(painter, &title, strong(), small, inner.width(), c.dim);
+    let mut title = line(painter, &title, strong(), small, inner.width(), c.dim);
+    if title.elided {
+        title = line(painter, &f.title, strong(), small, inner.width(), c.dim);
+    }
+    if title.elided && inner.width() < 70.0 {
+        title = line(
+            painter,
+            t.kind.icon(),
+            strong(),
+            small,
+            inner.width(),
+            c.dim,
+        );
+    }
     let body = Rect::from_min_max(
         pos2(inner.left(), inner.top() + title.size().y + 8.0),
         inner.max,
@@ -740,6 +772,19 @@ fn tile(
             let top = max.unwrap_or_else(|| history.iter().copied().fold(1.0, f32::max));
             let (number, unit) = fmt(shown);
             let fraction = (shown / top).clamp(0.0, 1.0);
+            let charted = matches!(t.style, Style::Graph | Style::Bars | Style::Number);
+            if charted && rect.height() < 130.0 && rect.width() > rect.height() * 1.8 {
+                // Low and wide: the last minute goes beside the number instead of under it.
+                let (mut left, mut right) = (body, inner);
+                left.max.x = inner.left() + inner.width() * 0.52;
+                right.min.x = left.max.x + 10.0;
+                big(
+                    painter, left, &number, &unit, detail, small, volume, c, rect,
+                );
+                bars(painter, right, history, top, c);
+                heading(painter);
+                return None;
+            }
             let head = |p: &Painter| big(p, body, &number, &unit, detail, small, volume, c, rect);
             match t.style {
                 Style::Fill => {
@@ -789,23 +834,43 @@ fn tile(
             area.min.y = (body.bottom() - tall).max(body.top());
             draw(painter, area);
         }
-        Body::Rows(rows) => list(painter, body, rows, small, c),
+        Body::Rows(rows) => {
+            let more = list(painter, body, rows, small, c);
+            if more > 0 {
+                let text = line(
+                    painter,
+                    &format!("+{more} more"),
+                    FontFamily::Proportional,
+                    small,
+                    inner.width(),
+                    c.dim,
+                );
+                let x = inner.right() - text.size().x;
+                if x > inner.left() + title.size().x + 8.0 {
+                    painter.galley(pos2(x, inner.top()), text, c.dim);
+                }
+            }
+        }
         Body::Status {
             icon,
             headline,
             detail,
             alert,
         } => {
-            let hue = if *alert {
-                readable(palette(ui.ctx()).warn, c.ink, c.fill, 3.2)
-            } else {
-                c.hue
-            };
+            let hue = alert_hue(ui, *alert, c);
+            if body.width() < 84.0 {
+                // Too narrow for words: just the sign.
+                let size = body.width().min(body.height()).min(48.0);
+                let at = pos2(body.left() + size / 2.0, body.bottom() - size / 2.0);
+                badge(painter, at, size, icon, hue);
+                heading(painter);
+                return None;
+            }
             // A badge beside the words where there's room for it.
             let size = (body.height() * 0.8).min(56.0);
-            let badge = body.width() > 190.0;
-            let left = if badge { size + 12.0 } else { 0.0 };
-            let words = if badge {
+            let wide = body.width() > 190.0;
+            let left = if wide { size + 12.0 } else { 0.0 };
+            let words = if wide {
                 headline.clone()
             } else {
                 format!("{icon}  {headline}")
@@ -824,19 +889,12 @@ fn tile(
             // The details only where they fit under the headline.
             let with_text = head.size().y + 2.0 + text.size().y <= body.height();
             let tall = head.size().y + if with_text { 2.0 + text.size().y } else { 0.0 };
-            let block = if badge { size.max(tall) } else { tall };
+            let block = if wide { size.max(tall) } else { tall };
             let top = (body.bottom() - block).max(body.top());
             let y = top + ((block - tall) / 2.0).max(0.0);
-            if badge {
+            if wide {
                 let at = pos2(body.left() + size / 2.0, top + block / 2.0);
-                painter.circle_filled(at, size / 2.0, hue.gamma_multiply(0.18));
-                painter.text(
-                    at,
-                    Align2::CENTER_CENTER,
-                    icon,
-                    FontId::proportional((size * 0.5).round()),
-                    hue,
-                );
+                badge(painter, at, size, icon, hue);
             }
             let below = y + head.size().y + 2.0;
             painter.galley(pos2(body.left() + left, y), head, c.ink);
@@ -850,6 +908,136 @@ fn tile(
         }
     }
     heading(painter);
+    None
+}
+
+fn alert_hue(ui: &Ui, alert: bool, c: &Paint) -> Color32 {
+    if alert {
+        readable(palette(ui.ctx()).warn, c.ink, c.fill, 3.2)
+    } else {
+        c.hue
+    }
+}
+
+/// An icon in a soft circle.
+fn badge(p: &Painter, at: Pos2, size: f32, icon: &str, hue: Color32) {
+    p.circle_filled(at, size / 2.0, hue.gamma_multiply(0.18));
+    p.text(
+        at,
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional((size * 0.5).round()),
+        hue,
+    );
+}
+
+/// A tile too low for a name above its content: all of it on one line, or two.
+#[allow(clippy::too_many_arguments)]
+fn slim(
+    ui: &Ui,
+    p: &Painter,
+    rect: Rect,
+    inner: Rect,
+    radius: f32,
+    t: &Tile,
+    f: &Face,
+    c: &Paint,
+    volume: f32,
+    id: Id,
+    editing: bool,
+) -> Option<usize> {
+    let small = (13.0 * volume.clamp(0.9, 1.1)).round();
+    let middle = inner.center().y;
+    // The name on the left, and what matters on the right.
+    let pair = |number: &str, unit: &str| {
+        let size = (inner.height() * 0.6).clamp(14.0, 24.0).round();
+        let text = |s: &str, size, color| {
+            p.layout_no_wrap(s.to_owned(), FontId::new(size, strong()), color)
+        };
+        let (number, unit) = (text(number, size, c.ink), text(unit, small, c.dim));
+        let x = inner.right() - unit.size().x;
+        let left = x - 3.0 - number.size().x;
+        let bottom = middle + number.size().y / 2.0;
+        // Level with the number's foot: larger text has more room under it.
+        let drop = (size - small) * 0.24;
+        p.galley(pos2(x, bottom - unit.size().y - drop), unit, c.dim);
+        p.galley(pos2(left, middle - number.size().y / 2.0), number, c.ink);
+        let room = left - 8.0 - inner.left();
+        let mut name = line(
+            p,
+            &format!("{}  {}", t.kind.icon(), f.title),
+            strong(),
+            small,
+            room,
+            c.dim,
+        );
+        if name.elided {
+            name = line(p, &f.title, strong(), small, room, c.dim);
+        }
+        if name.elided {
+            name = line(p, t.kind.icon(), strong(), small, room, c.dim);
+        }
+        if room >= small {
+            p.galley(
+                pos2(inner.left(), middle - name.size().y / 2.0),
+                name,
+                c.dim,
+            );
+        }
+    };
+    match &f.body {
+        Body::Live {
+            value,
+            max,
+            history,
+            fmt,
+            ..
+        } => {
+            let shown = widgets::tween(ui, id.with("value"), *value);
+            let top = max.unwrap_or_else(|| history.iter().copied().fold(1.0, f32::max));
+            // How full it is fills the tile from the left.
+            let part = rect.width() * (shown / top).clamp(0.0, 1.0);
+            let full = Rect::from_min_size(rect.min, vec2(part, rect.height()));
+            let shape = rect.shrink(1.0);
+            p.with_clip_rect(full.intersect(p.clip_rect())).rect_filled(
+                shape,
+                radius,
+                c.hue.gamma_multiply(0.22),
+            );
+            let (number, unit) = fmt(shown);
+            pair(&number, &unit);
+        }
+        Body::Number { number, unit, .. } => pair(number, unit),
+        Body::Rows(rows) => {
+            list(p, inner, rows, small, c);
+        }
+        Body::Status {
+            icon,
+            headline,
+            alert,
+            ..
+        } => {
+            let size = inner.height().min(32.0);
+            let at = pos2(inner.left() + size / 2.0, middle);
+            badge(p, at, size, icon, alert_hue(ui, *alert, c));
+            let room = inner.width() - size - 8.0;
+            let mut job = egui::text::LayoutJob::simple(
+                headline.clone(),
+                FontId::new(small, strong()),
+                c.ink,
+                room.max(1.0),
+            );
+            job.wrap.max_rows = if inner.height() >= small * 2.6 { 2 } else { 1 };
+            if room >= 40.0 {
+                let text = p.layout_job(job);
+                let y = middle - text.size().y / 2.0;
+                p.galley(pos2(inner.left() + size + 8.0, y), text, c.ink);
+            }
+        }
+        Body::Buttons(list) => {
+            return buttons(ui, p, inner, list, small, radius, c, id, editing);
+        }
+    }
     None
 }
 
@@ -874,7 +1062,7 @@ fn big(
         .x
         / 100.0;
     let size = (tile.height() * 0.22).clamp(20.0, 56.0) * volume;
-    let size = size.min(area.width() / probe).max(16.0).round();
+    let size = size.min(area.width() / probe).max(11.0).round();
     let text =
         |t: &str, s: f32, color| p.layout_no_wrap(t.to_owned(), FontId::new(s, strong()), color);
     let num = text(number, size, c.ink);
@@ -899,7 +1087,9 @@ fn big(
     let after = area.left() + num.size().x + size * 0.08;
     p.galley(pos2(after, y + base(&num) - base(&mark)), mark, c.dim);
     p.galley(pos2(area.left(), y), num, c.ink);
-    if detail.is_empty() || height + sub.size().y > area.height() {
+    // Half a sentence in a narrow tile says nothing.
+    let cut = sub.elided && area.width() < 130.0;
+    if detail.is_empty() || cut || height + sub.size().y > area.height() {
         return height;
     }
     let tall = sub.size().y;
@@ -932,7 +1122,7 @@ fn readings(
             let x = area.left() + i as f32 * step;
             let (number, unit) = fmt(v);
             let space = if unit == "%" { "" } else { " " };
-            let value = line(
+            let mut value = line(
                 p,
                 &format!("{number}{space}{unit}"),
                 strong(),
@@ -940,6 +1130,9 @@ fn readings(
                 step - 6.0,
                 c.ink,
             );
+            if value.elided {
+                value = line(p, &number, strong(), small, step - 6.0, c.ink);
+            }
             let name = line(p, name, FontFamily::Proportional, small, step - 6.0, c.dim);
             p.galley(pos2(x, y), name, c.dim);
             p.galley(pos2(x, y + small * 1.4), value, c.ink);
@@ -1171,7 +1364,8 @@ fn graph(
     }
 }
 
-fn list(p: &Painter, area: Rect, rows: &[Row], small: f32, c: &Paint) {
+/// Names, values and meters. Returns how many didn't fit: the fullest are kept.
+fn list(p: &Painter, area: Rect, rows: &[Row], small: f32, c: &Paint) -> usize {
     let width = |text: &str| {
         p.layout_no_wrap(text.to_owned(), FontId::proportional(small), c.ink)
             .size()
@@ -1183,7 +1377,9 @@ fn list(p: &Painter, area: Rect, rows: &[Row], small: f32, c: &Paint) {
     let narrow = rows
         .iter()
         .any(|r| width(&r.label) + 10.0 + width(&r.value) > area.width());
-    let stacked = narrow && rows.iter().map(|r| height(r, 2.0)).sum::<f32>() <= area.height();
+    let stacked = narrow
+        && (area.width() < 130.0 && area.height() >= small * 2.8 + 14.0
+            || rows.iter().map(|r| height(r, 2.0)).sum::<f32>() <= area.height());
     let lines = if stacked { 2.0 } else { 1.0 };
     let need = |r: &Row| height(r, lines);
     let mut fit = 0usize;
@@ -1195,22 +1391,38 @@ fn list(p: &Painter, area: Rect, rows: &[Row], small: f32, c: &Paint) {
         used += need(r);
         fit += 1;
     }
+    // Which ones, in their own order.
+    let mut kept: Vec<usize> = (0..rows.len()).collect();
+    let part = |i: &usize| rows[*i].fraction.unwrap_or(-1.0);
+    kept.sort_by(|a, b| part(b).total_cmp(&part(a)));
+    kept.truncate(fit);
+    kept.sort_unstable();
     // Room left over makes the meters taller, then goes between the rows.
     let spare = (area.height() - used).max(0.0) / fit.max(1) as f32;
     let tall = 6.0 + (spare * 0.4).min(if fit == 1 { 40.0 } else { 18.0 });
     let spare = (spare - (tall - 6.0)).max(0.0).min(small * 3.0);
-    let mut y = area.top() + 4.0;
-    for r in &rows[..fit] {
+    let mut y = area.top() + spare.min(4.0);
+    for r in kept.into_iter().map(|i| &rows[i]) {
         let one = |text: &str, room| line(p, text, FontFamily::Proportional, small, room, c.ink);
         let quiet = |text: &str, room| line(p, text, FontFamily::Proportional, small, room, c.dim);
+        // "C:" for "Local Disk (C:)" where the whole name doesn't fit.
+        let beside = if stacked { 0.0 } else { 10.0 + width(&r.value) };
+        let name = match r.label.rsplit_once('(') {
+            Some((_, letter))
+                if letter.ends_with(":)") && width(&r.label) + beside > area.width() =>
+            {
+                &letter[..letter.len() - 1]
+            }
+            _ => &r.label,
+        };
         if stacked {
-            p.galley(pos2(area.left(), y), one(&r.label, area.width()), c.ink);
+            p.galley(pos2(area.left(), y), one(name, area.width()), c.ink);
             y += small * 1.4;
             p.galley(pos2(area.left(), y), quiet(&r.value, area.width()), c.dim);
         } else {
-            let least = width(&r.label).min(area.width() * 0.35);
+            let least = width(name).min(area.width() * 0.35);
             let value = quiet(&r.value, area.width() - least - 10.0);
-            let label = one(&r.label, area.width() - value.size().x - 10.0);
+            let label = one(name, area.width() - value.size().x - 10.0);
             p.galley(pos2(area.right() - value.size().x, y), value, c.dim);
             p.galley(pos2(area.left(), y), label, c.ink);
         }
@@ -1222,6 +1434,7 @@ fn list(p: &Painter, area: Rect, rows: &[Row], small: f32, c: &Paint) {
         }
         y += height(r, 1.0) + spare;
     }
+    rows.len() - fit
 }
 
 #[allow(clippy::too_many_arguments)]
