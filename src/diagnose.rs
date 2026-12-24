@@ -3,19 +3,25 @@
 
 pub mod events;
 pub mod facts;
+pub mod fixes;
+pub mod moments;
 pub mod rules;
+pub mod watch;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, StrokeKind, vec2};
 use egui_phosphor::regular as icon;
 
-use crate::history::History;
+use crate::history::{self, History};
 use crate::sensors::Sensors;
 use crate::{theme, widgets};
+use facts::Numbers;
+use fixes::{Answer, Ask, Done, Metric};
+use moments::{Kind, Moment, Moments};
 use rules::{Check, Finding, Fix, Go, Symptom, Weight};
 
 impl Symptom {
@@ -49,22 +55,39 @@ impl Symptom {
     }
 }
 
+/// What a check found.
+type Report = (Vec<Check>, Numbers);
+
 pub struct DiagnosePage {
+    pub moments: Moments,
+    /// Every slow moment is listed, not just the newest.
+    all_moments: bool,
     symptom: Option<Symptom>,
-    checks: Option<Vec<Check>>,
-    running: Option<Receiver<Vec<Check>>>,
+    report: Option<Report>,
+    running: Option<Receiver<Report>>,
     step: Arc<AtomicU32>,
-    /// What came of the last fix.
+    /// A fix waiting for a yes.
+    ask: Option<Ask>,
+    /// A fix being done, and the numbers from before it.
+    fixing: Option<(Metric, Receiver<fixes::Outcome>, Numbers)>,
+    /// The last fix, compared with the newest report.
+    done: Option<Done>,
+    /// Why the last button didn't work.
     status: String,
 }
 
 impl DiagnosePage {
-    pub fn new() -> Self {
+    pub fn new(moments: Moments) -> Self {
         Self {
+            moments,
+            all_moments: false,
             symptom: None,
-            checks: None,
+            report: None,
             running: None,
             step: Arc::default(),
+            ask: None,
+            fixing: None,
+            done: None,
             status: String::new(),
         }
     }
@@ -75,18 +98,28 @@ impl DiagnosePage {
         self.status.clear();
     }
 
-    /// Returns the place in Rigview a fix asks for.
-    pub fn ui(&mut self, ui: &mut egui::Ui, sensors: &Sensors, history: &History) -> Option<Go> {
+    /// Returns the place in Rigview a fix asks for. `remember` is the switch for slow moments.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        sensors: &Sensors,
+        history: &History,
+        remember: &mut bool,
+    ) -> Option<Go> {
         let mut go = None;
+        self.finish_fix();
         egui::ScrollArea::vertical().show(ui, |ui| {
             theme::page_title(ui, "Diagnose");
             let Some(symptom) = self.symptom else {
                 ui.label("What's bothering you?");
-                ui.weak("Rigview checks your PC itself and says what it finds. Nothing leaves your PC.");
+                ui.weak(
+                    "Rigview checks your PC itself and says what it finds. Nothing leaves your PC.",
+                );
                 ui.add_space(12.0);
                 if let Some(s) = symptom_cards(ui) {
                     self.pick(s);
                 }
+                self.moments_ui(ui, &Kind::ALL, remember);
                 return;
             };
             ui.horizontal_wrapped(|ui| {
@@ -99,47 +132,193 @@ impl DiagnosePage {
                 }
             });
             ui.add_space(8.0);
+            if self.fixing.is_some() {
+                widgets::row(ui, icon::WRENCH, "Working on it…", "", |ui| {
+                    ui.spinner();
+                });
+                return;
+            }
             self.run(ui.ctx(), sensors, history);
-            match &self.checks {
-                None => progress(ui, self.step.load(Ordering::Relaxed)),
-                Some(checks) => match results(ui, checks, symptom, &self.status) {
-                    Some(Press::Again) => {
-                        self.checks = None;
-                        self.status.clear();
-                        ui.ctx().request_repaint();
-                    }
-                    Some(Press::Fix(Fix::Go(place))) => go = Some(place),
-                    Some(Press::Fix(Fix::Open(_, target))) => {
-                        if let Err(e) = crate::open(&tool(target)) {
-                            self.status = format!("Couldn't open it: {e}");
-                        }
-                    }
-                    Some(Press::Fix(Fix::Balanced)) => {
-                        self.status = match crate::tweaks::system::set_plan(BALANCED) {
-                            Ok(()) => "Switched to the Balanced power plan. You can change it back in Tweaks.".into(),
-                            Err(e) => e,
-                        };
-                    }
-                    None => {}
-                },
+            let Some((checks, numbers)) = &self.report else {
+                progress(ui, self.step.load(Ordering::Relaxed), self.done.is_some());
+                return;
+            };
+            if let Some(done) = &self.done {
+                fixes::proof(ui, done, numbers);
+                ui.add_space(4.0);
+            }
+            match results(ui, checks, symptom, &self.status) {
+                Some(Press::Again) => {
+                    self.report = None;
+                    self.done = None;
+                    self.status.clear();
+                    ui.ctx().request_repaint();
+                }
+                Some(Press::Fix(Fix::Go(place))) => go = Some(place),
+                Some(Press::Fix(Fix::Open(_, target))) => self.open(target),
+                Some(Press::Fix(fix)) => {
+                    self.status.clear();
+                    self.ask = Ask::new(&fix);
+                }
+                None => {}
+            }
+            match symptom {
+                Symptom::Slow | Symptom::Everything => self.moments_ui(ui, &Kind::ALL, remember),
+                Symptom::Hot => self.moments_ui(ui, &[Kind::Processor, Kind::Heat], remember),
+                _ => {}
             }
         });
+        if let Some(ask) = &mut self.ask
+            && let Some(answer) = ask.ui(ui.ctx())
+        {
+            self.ask = None;
+            match answer {
+                Answer::No => {}
+                Answer::Go(place) => go = Some(place),
+                Answer::Open(target) => self.open(target),
+                Answer::Yes(metric, work) => {
+                    let before = self.report.as_ref().map(|r| r.1).unwrap_or_default();
+                    self.fixing = Some((metric, work, before));
+                }
+            }
+        }
         go
     }
 
+    /// Once a fix is done, checks the PC again to see whether it helped.
+    fn finish_fix(&mut self) {
+        let Some((metric, work, before)) = &self.fixing else {
+            return;
+        };
+        let result = match work.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("That didn't work.".into()),
+        };
+        match result {
+            Ok(what) => {
+                self.done = Some(Done {
+                    what,
+                    metric: *metric,
+                    before: *before,
+                });
+                self.report = None;
+            }
+            Err(e) => self.status = e,
+        }
+        self.fixing = None;
+    }
+
+    fn open(&mut self, target: &str) {
+        if let Err(e) = crate::open(&tool(target)) {
+            self.status = format!("Couldn't open it: {e}");
+        }
+    }
+
     fn run(&mut self, ctx: &egui::Context, sensors: &Sensors, history: &History) {
-        if self.checks.is_some() {
+        if self.report.is_some() {
             return;
         }
         if self.running.is_none() {
             self.step = Arc::default();
         }
         let (step, sensors, history) = (self.step.clone(), sensors.clone(), history.clone());
-        crate::health::fetch(ctx, &mut self.checks, &mut self.running, move || {
+        let moments = self.moments.clone();
+        crate::health::fetch(ctx, &mut self.report, &mut self.running, move || {
             let temps = sensors.latest().readings;
-            rules::check(&facts::gather(temps, history.samples(), &step))
+            let facts = facts::gather(temps, history.samples(), moments.watched(), &step);
+            (rules::check(&facts), facts.numbers())
         });
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// The slow moments of these kinds, newest first, and the switch to stop remembering them.
+    fn moments_ui(&mut self, ui: &mut egui::Ui, kinds: &[Kind], remember: &mut bool) {
+        const FEW: usize = 5;
+        let mut list = self.moments.list();
+        list.retain(|m| kinds.contains(&m.kind));
+        list.reverse();
+        let now = history::now();
+        widgets::group(ui, "Slow moments", |ui| {
+            let hint = if *remember {
+                "Also from the tray. Kept for a week, only on this PC"
+            } else {
+                "Off: Rigview only sees problems while a check runs"
+            };
+            let title = "Remember when my PC struggles";
+            widgets::row(ui, icon::EYE, title, hint, |ui| {
+                ui.add(widgets::toggle(remember, title));
+                if !list.is_empty() {
+                    ui.add_space(8.0);
+                    if ui.button("Clear").clicked() {
+                        self.moments.clear();
+                    }
+                }
+            });
+            if list.is_empty() && *remember {
+                widgets::row(ui, icon::CHECK, "Nothing caught so far", "", |_| {});
+            }
+            let shown = if self.all_moments { list.len() } else { FEW };
+            for m in list.iter().take(shown) {
+                moment(ui, m, now);
+            }
+            if list.len() > FEW {
+                let label = if self.all_moments {
+                    "Show fewer".to_string()
+                } else {
+                    format!("Show all {}", list.len())
+                };
+                ui.add_space(4.0);
+                if ui.button(label).clicked() {
+                    self.all_moments = !self.all_moments;
+                }
+            }
+        });
+    }
+}
+
+fn moment(ui: &mut egui::Ui, m: &Moment, now: u64) {
+    let (glyph, title, role) = match m.kind {
+        Kind::Processor => (
+            icon::CPU,
+            format!("The processor was {:.0}% busy", m.peak),
+            "Busiest app",
+        ),
+        Kind::Memory => (
+            icon::MEMORY,
+            format!("Memory was {:.0}% full", m.peak),
+            "Biggest app",
+        ),
+        Kind::Drive => (
+            icon::HARD_DRIVES,
+            format!("The Windows drive was {:.0}% busy", m.peak),
+            "Using it most",
+        ),
+        Kind::Heat => (
+            icon::THERMOMETER_HOT,
+            format!("Your PC reached {:.0} °C", m.peak),
+            "Busiest app",
+        ),
+    };
+    let mut hint = format!(
+        "{}, for {}",
+        watch::when(m.from, now),
+        lasted(m.to.saturating_sub(m.from))
+    );
+    if let Some(job) = rules::windows_job(&m.app) {
+        hint += &format!(" · {}", job.replace(" is ", " was "));
+    } else if !m.label.is_empty() {
+        hint += &format!(" · {role}: {}", m.label);
+    }
+    widgets::row(ui, glyph, &title, &hint, |_| {});
+}
+
+fn lasted(seconds: u64) -> String {
+    match seconds {
+        s if s < 60 => format!("{s} seconds"),
+        s if s < 120 => "1 minute".into(),
+        s if s < 3600 => format!("{} minutes", s / 60),
+        s => crate::health::checks::uptime_text(s),
     }
 }
 
@@ -151,9 +330,6 @@ fn tool(target: &str) -> String {
     let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     format!(r"{windows}\System32\{target}")
 }
-
-/// Windows' Balanced power plan, the same on every PC.
-const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 
 /// The symptoms as big buttons, three to a row, or two on a narrow window.
 fn symptom_cards(ui: &mut egui::Ui) -> Option<Symptom> {
@@ -196,7 +372,7 @@ fn symptom_cards(ui: &mut egui::Ui) -> Option<Symptom> {
     picked
 }
 
-fn progress(ui: &mut egui::Ui, step: u32) {
+fn progress(ui: &mut egui::Ui, step: u32, fixed: bool) {
     let doing = if step < facts::STEPS - 5 {
         "Watching what your PC is doing"
     } else {
@@ -204,7 +380,12 @@ fn progress(ui: &mut egui::Ui, step: u32) {
     };
     theme::card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("Checking your PC…").family(semibold()));
+        let title = if fixed {
+            "Checking whether it helped…"
+        } else {
+            "Checking your PC…"
+        };
+        ui.label(RichText::new(title).family(semibold()));
         ui.weak(format!("{doing}. This takes about ten seconds."));
         ui.add_space(8.0);
         let done = step as f32 / facts::STEPS as f32;
@@ -269,7 +450,7 @@ pub fn results(
         }
         if !unread.is_empty() {
             let title = format!("{} couldn't be checked", things(unread.len()));
-            let hint = "Windows didn't give Rigview these readings";
+            let hint = "Rigview didn't get these readings";
             names(ui, RichText::new(icon::QUESTION), &title, hint, &unread);
         }
     });
@@ -294,6 +475,9 @@ fn names(ui: &mut egui::Ui, glyph: RichText, title: &str, hint: &str, names: &[&
         |ui| {
             for name in names {
                 ui.label(*name);
+            }
+            if names.contains(&"Slow moments in the last 7 days") {
+                ui.weak("Slow moments are switched off below.");
             }
             if names.contains(&"Processor and graphics temperature") {
                 ui.weak("Rigview can read the processor's temperature while LibreHardwareMonitor, a free app, is running.");
@@ -360,31 +544,39 @@ fn cause(ui: &mut egui::Ui, c: &Finding, likely: bool) -> Option<Fix> {
                 ui.label(RichText::new(&c.title).family(semibold()));
                 ui.weak(&c.why);
                 ui.label(&c.advice);
-                if let Some(fix) = c.fix {
-                    ui.add_space(4.0);
-                    let clicked = if likely {
-                        theme::primary(ui, true, label(fix)).clicked()
-                    } else {
-                        ui.button(label(fix)).clicked()
-                    };
-                    if clicked {
-                        pressed = Some(fix);
-                    }
+                if c.fixes.is_empty() {
+                    return;
                 }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    for (n, fix) in c.fixes.iter().enumerate() {
+                        let clicked = if likely && n == 0 {
+                            theme::primary(ui, true, label(fix)).clicked()
+                        } else {
+                            ui.button(label(fix)).clicked()
+                        };
+                        if clicked {
+                            pressed = Some(fix.clone());
+                        }
+                    }
+                });
             });
         });
     });
     pressed
 }
 
-fn label(fix: Fix) -> &'static str {
+fn label(fix: &Fix) -> String {
     match fix {
+        Fix::Close { label, .. } => return format!("Close {label}"),
+        Fix::Startup => "Pick startup apps",
+        Fix::FreeUp => "Free up space",
+        Fix::Balanced => "Switch to Balanced",
         Fix::Go(Go::Storage) => "See what's using space",
         Fix::Go(Go::Busy | Go::Memory) => "Show running apps",
-        Fix::Go(Go::StartupApps) => "Pick startup apps",
         Fix::Go(Go::Updates) => "See app updates",
         Fix::Go(Go::Health) => "Open Health",
         Fix::Open(label, _) => label,
-        Fix::Balanced => "Switch to Balanced",
     }
+    .into()
 }

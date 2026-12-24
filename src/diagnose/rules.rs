@@ -4,6 +4,8 @@
 use egui_phosphor::regular as icon;
 
 use super::facts::{AppUse, Facts};
+use super::fixes::Metric;
+use super::moments::{Kind, Moment};
 use crate::health::checks::{Level, uptime_text, wear};
 use crate::history::{DAY, Sample};
 use crate::home::drive_level;
@@ -31,9 +33,19 @@ pub enum Weight {
     Big,
 }
 
-/// The button on a cause.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// A button on a cause. The ones that change something ask first (see `fixes`).
+#[derive(Clone, PartialEq, Debug)]
 pub enum Fix {
+    /// Closes an app: its name and label, and the number that should drop.
+    Close {
+        name: String,
+        label: String,
+        metric: Metric,
+    },
+    /// Pick which apps start with Windows.
+    Startup,
+    /// Clean up temporary files and caches.
+    FreeUp,
     Go(Go),
     /// A Windows page or tool, opened as is.
     Open(&'static str, &'static str),
@@ -49,7 +61,6 @@ pub enum Go {
     Busy,
     /// Running apps, the ones using most memory first.
     Memory,
-    StartupApps,
     Updates,
     Health,
 }
@@ -62,7 +73,8 @@ pub struct Finding {
     /// What was measured and why it matters.
     pub why: String,
     pub advice: String,
-    pub fix: Option<Fix>,
+    /// The best one first.
+    pub fixes: Vec<Fix>,
     symptoms: &'static [Symptom],
 }
 
@@ -144,6 +156,12 @@ pub fn check(f: &Facts) -> Vec<Check> {
             heat(f),
         ),
         check("Processor speed", &[Slow, Hot], f.speed.is_some(), speed(f)),
+        check(
+            "Slow moments in the last 7 days",
+            &[Slow, Hot],
+            f.moments.is_some(),
+            slow_moments(f),
+        ),
         check("Power mode", &[Slow], f.power_saver.is_some(), power(f)),
         check(
             "Apps that start with Windows",
@@ -177,7 +195,7 @@ const BUSY: Fix = Fix::Go(Go::Busy);
 const WINDOWS_UPDATE: Fix = Fix::Open("Open Windows Update", "ms-settings:windowsupdate");
 
 /// Windows' own jobs that keep a PC busy for a while and then stop.
-fn windows_job(name: &str) -> Option<&'static str> {
+pub fn windows_job(name: &str) -> Option<&'static str> {
     Some(match name {
         "msmpeng" => "Windows' virus scanner is checking your files",
         "tiworker" | "trustedinstaller" => "Windows is installing updates",
@@ -186,6 +204,42 @@ fn windows_job(name: &str) -> Option<&'static str> {
         "compattelrunner" => "Windows is collecting compatibility data",
         _ => return None,
     })
+}
+
+/// Closing these would take the desktop with it, or Windows starts them right back up.
+const KEEP: &[&str] = &[
+    "explorer",
+    "audiodg",
+    "conhost",
+    "ctfmon",
+    "msedgewebview2",
+    "runtimebroker",
+    "searchhost",
+    "shellexperiencehost",
+    "sihost",
+    "startmenuexperiencehost",
+    "taskhostw",
+    "textinputhost",
+    "vmmem",
+    "vmmemwsl",
+    "wmiprvse",
+];
+
+/// The buttons for an app that uses too much: close it if that's safe, and see the rest.
+fn close(app: &AppUse, metric: Metric, see: Go) -> Vec<Fix> {
+    let mut fixes = vec![Fix::Go(see)];
+    let name = app.name.as_str();
+    if crate::apps::can_end(name) && !KEEP.contains(&name) && windows_job(name).is_none() {
+        fixes.insert(
+            0,
+            Fix::Close {
+                name: app.name.clone(),
+                label: app.label.clone(),
+                metric,
+            },
+        );
+    }
+    fixes
 }
 
 /// Share of the last day's samples (0 to 1) for which `high` holds, given an hour of them.
@@ -201,13 +255,13 @@ fn processor(f: &Facts) -> Vec<Finding> {
     let top = f.apps.iter().max_by(|a, b| a.cpu.total_cmp(&b.cpu));
     let hog = top.filter(|a| a.cpu >= if busy { 10.0 } else { 20.0 });
     let weight = if busy { Weight::Big } else { Weight::Some };
-    let finding = |title, why, advice: &str, weight| Finding {
+    let finding = |title, why, advice: &str, weight, fixes| Finding {
         weight,
         icon: icon::CPU,
         title,
         why,
         advice: advice.into(),
-        fix: Some(BUSY),
+        fixes,
         symptoms: &[Slow, Hot],
     };
     if let Some(a) = hog {
@@ -221,12 +275,14 @@ fn processor(f: &Facts) -> Vec<Finding> {
                 why,
                 "This is normal and stops by itself. Leave the PC on until it's done.",
                 weight,
+                vec![BUSY],
             ),
             None => finding(
                 format!("{} is keeping the processor busy", a.label),
                 why,
                 "If you're not using it, close it. If it should be idle, close it and open it again: it may be stuck.",
                 weight,
+                close(a, Metric::Processor, Go::Busy),
             ),
         }];
     }
@@ -239,10 +295,17 @@ fn processor(f: &Facts) -> Vec<Finding> {
             ),
             "Close the apps you're not using, starting at the top of the list.",
             weight,
+            vec![BUSY],
         )];
     }
     let often = share(&f.day, |s| s.cpu >= 80.0);
-    if often >= 0.2 {
+    // The slow moments below say more: they name the app.
+    let named = f
+        .moments
+        .iter()
+        .flatten()
+        .any(|m| m.kind == Kind::Processor);
+    if often >= 0.2 && !named {
         return vec![finding(
             "The processor is often busy".into(),
             format!(
@@ -251,6 +314,7 @@ fn processor(f: &Facts) -> Vec<Finding> {
             ),
             "Check again while the PC feels slow, and Rigview can name the app.",
             Weight::Some,
+            vec![BUSY],
         )];
     }
     Vec::new()
@@ -274,16 +338,16 @@ fn biggest(apps: &[AppUse]) -> String {
 fn memory(f: &Facts) -> Vec<Finding> {
     let mut found = Vec::new();
     let used = f.mem_used as f32 / f.mem_total.max(1) as f32 * 100.0;
-    let finding = |weight, title: &str, why, advice: &str, fix| Finding {
+    let finding = |weight, title: &str, why, advice: &str, fixes| Finding {
         weight,
         icon: icon::MEMORY,
         title: title.into(),
         why,
         advice: advice.into(),
-        fix,
+        fixes,
         symptoms: &[Slow],
     };
-    let show = Some(Fix::Go(Go::Memory));
+    let show = vec![Fix::Go(Go::Memory)];
     let often = share(&f.day, |s| s.mem >= 85.0);
     if used >= 85.0 {
         let apps = biggest(&f.apps);
@@ -301,7 +365,10 @@ fn memory(f: &Facts) -> Vec<Finding> {
                 human(f.mem_total)
             ),
             "Close apps and browser tabs you're not using.",
-            show,
+            match f.apps.iter().max_by_key(|a| a.memory) {
+                Some(a) if a.memory >= f.mem_total / 10 => close(a, Metric::Memory, Go::Memory),
+                _ => show,
+            },
         ));
     } else if often >= 0.25 {
         found.push(finding(
@@ -325,7 +392,7 @@ fn memory(f: &Facts) -> Vec<Finding> {
                 human(f.mem_total)
             ),
             "If the PC takes more memory, going to 8 GB or 16 GB is one of the cheapest ways to speed it up.",
-            None,
+            Vec::new(),
         ));
     }
     found
@@ -362,7 +429,7 @@ fn disk_busy(f: &Facts) -> Vec<Finding> {
         title: "The Windows drive can't keep up".into(),
         why,
         advice: advice.into(),
-        fix: Some(BUSY),
+        fixes: vec![BUSY],
         symptoms: &[Slow],
     }]
 }
@@ -377,7 +444,7 @@ fn hard_disk(f: &Facts) -> Vec<Finding> {
         title: "Windows runs from a hard disk".into(),
         why: "Hard disks have moving parts and are many times slower than an SSD. That slows down starting Windows and opening every app.".into(),
         advice: "Moving Windows to an SSD is the biggest speed-up an older PC can get.".into(),
-        fix: None,
+        fixes: Vec::new(),
         symptoms: &[Slow, Start],
     }]
 }
@@ -411,11 +478,15 @@ fn space(f: &Facts) -> Vec<Finding> {
                 title: format!("{} is {state}", d.name),
                 why,
                 advice: if d.system {
-                    "See what's taking the space. Free up space in Quick actions clears temporary files.".into()
+                    "Clear temporary files first, then see what's taking the rest.".into()
                 } else {
                     "See what's taking the space.".into()
                 },
-                fix: Some(Fix::Go(Go::Storage)),
+                fixes: if d.system {
+                    vec![Fix::FreeUp, Fix::Go(Go::Storage)]
+                } else {
+                    vec![Fix::Go(Go::Storage)]
+                },
                 symptoms,
             })
         })
@@ -446,7 +517,7 @@ fn drive_health(f: &Facts) -> Vec<Finding> {
                 title,
                 why: "The drive reports this about itself. Failing drives slow down, freeze the PC and lose files.".into(),
                 advice: advice.into(),
-                fix: Some(Fix::Go(Go::Health)),
+                fixes: vec![Fix::Go(Go::Health)],
                 symptoms: &[Slow, Crash],
             })
         })
@@ -462,7 +533,7 @@ fn heat(f: &Facts) -> Vec<Finding> {
         title,
         why,
         advice: COOLING.into(),
-        fix: Some(Fix::Go(Go::Health)),
+        fixes: vec![Fix::Go(Go::Health)],
         symptoms: &[Hot, Slow, Crash],
     };
     let now: Vec<Finding> = f
@@ -518,9 +589,51 @@ fn speed(f: &Facts) -> Vec<Finding> {
             "It was working hard but ran at {speed:.0}% of its normal speed. Heat, a weak charger or a power setting can do that."
         ),
         advice: format!("On a laptop, plug in the charger that came with it. {COOLING}"),
-        fix: Some(Fix::Open("Open power settings", "ms-settings:powersleep")),
+        fixes: vec![Fix::Open("Open power settings", "ms-settings:powersleep")],
         symptoms: &[Slow, Hot],
     }]
+}
+
+/// Moments Rigview caught while nobody was looking.
+fn slow_moments(f: &Facts) -> Vec<Finding> {
+    let moments = f.moments.as_deref().unwrap_or_default();
+    let mut apps: Vec<(&Moment, usize)> = Vec::new();
+    for m in moments
+        .iter()
+        .filter(|m| !m.app.is_empty() && windows_job(&m.app).is_none())
+    {
+        match apps.iter_mut().find(|(a, _)| a.app == m.app) {
+            Some((_, n)) => *n += 1,
+            None => apps.push((m, 1)),
+        }
+    }
+    let finding = |weight, title, why: &str, advice: &str| Finding {
+        weight,
+        icon: icon::CLOCK_COUNTER_CLOCKWISE,
+        title,
+        why: why.into(),
+        advice: advice.into(),
+        fixes: Vec::new(),
+        symptoms: &[Slow, Hot],
+    };
+    match apps.iter().max_by_key(|(_, n)| *n) {
+        Some((m, n)) if *n >= 3 => vec![finding(
+            Weight::Some,
+            format!("{} was behind {n} slow moments", m.label),
+            "In the last 7 days, it was using the most each of those times. The list below says when.",
+            "Close it when you're not using it, and check whether it has an update.",
+        )],
+        _ if !moments.is_empty() => vec![finding(
+            Weight::Small,
+            match moments.len() {
+                1 => "Your PC struggled once in the last 7 days".into(),
+                n => format!("Your PC struggled {n} times in the last 7 days"),
+            },
+            "The list below says when, and which app was using the most.",
+            "Compare the times with when the PC felt slow.",
+        )],
+        _ => Vec::new(),
+    }
 }
 
 fn power(f: &Facts) -> Vec<Finding> {
@@ -530,7 +643,7 @@ fn power(f: &Facts) -> Vec<Finding> {
         title: title.into(),
         why: why.into(),
         advice: advice.into(),
-        fix: Some(fix),
+        fixes: vec![fix],
         symptoms: &[Slow],
     };
     if f.power_saver == Some(true) {
@@ -568,20 +681,20 @@ fn startup(f: &Facts) -> Vec<Finding> {
         ),
         advice: "Switch off the ones you don't need right away. You can still open them yourself."
             .into(),
-        fix: Some(Fix::Go(Go::StartupApps)),
+        fixes: vec![Fix::Startup],
         symptoms: &[Start, Slow],
     }]
 }
 
 fn restart(f: &Facts) -> Vec<Finding> {
-    let finding = |weight, title, why: &str, fix| {
+    let finding = |weight, title, why: &str, fix: Option<Fix>| {
         Finding {
         weight,
         icon: icon::ARROWS_CLOCKWISE,
         title,
         why: why.into(),
         advice: "Save your work and pick Restart in the Start menu. Shut down doesn't always do the same.".into(),
-        fix,
+        fixes: fix.into_iter().collect(),
         symptoms: &[Slow, Start],
     }
     };
@@ -645,13 +758,13 @@ fn crashes(f: &Facts) -> Vec<Finding> {
     let Some(e) = &f.events else {
         return Vec::new();
     };
-    let finding = |weight, icon, title, why: &str, advice: &str, fix| Finding {
+    let finding = |weight, icon, title, why: &str, advice: &str, fix: Option<Fix>| Finding {
         weight,
         icon,
         title,
         why: why.into(),
         advice: advice.into(),
-        fix,
+        fixes: fix.into_iter().collect(),
         symptoms: &[Crash],
     };
     let mut found = Vec::new();
@@ -759,7 +872,7 @@ fn devices(f: &Facts) -> Vec<Finding> {
         advice:
             "Install Windows' optional driver updates, or get the driver from the maker's website."
                 .into(),
-        fix: Some(Fix::Open("Open Device Manager", "devmgmt.msc")),
+        fixes: vec![Fix::Open("Open Device Manager", "devmgmt.msc")],
         symptoms: &[Crash],
     }]
 }
@@ -779,7 +892,7 @@ fn battery(f: &Facts) -> Vec<Finding> {
         title: title.into(),
         why: format!("It holds {:.0}% of what it did when new.", health * 100.0),
         advice: "Expect shorter time away from the charger. A new battery fixes it.".into(),
-        fix: Some(Fix::Go(Go::Health)),
+        fixes: vec![Fix::Go(Go::Health)],
         symptoms: &[],
     }]
 }
@@ -826,6 +939,7 @@ mod tests {
                 celsius: 55.0,
             }],
             day: Vec::new(),
+            moments: Some(Vec::new()),
             uptime: Some(DAY),
             restart_needed: Some(false),
             startup: vec!["Discord".into()],
@@ -902,6 +1016,40 @@ mod tests {
         // Each blue screen is logged as a sudden stop too, and is counted once.
         assert_eq!(titles(&f, Crash), ["Windows crashed twice"]);
         assert!(titles(&f, Space).is_empty());
+    }
+
+    #[test]
+    fn only_apps_that_are_safe_to_close_get_a_close_button() {
+        let fixes = |name: &str| {
+            let mut f = healthy();
+            f.cpu = 90.0;
+            f.apps.push(app(name, 80.0, GB, 0));
+            causes(&check(&f), Slow)[0].fixes.clone()
+        };
+        assert!(matches!(&fixes("Blender")[0], Fix::Close { name, .. } if name == "blender"));
+        for windows in ["explorer", "svchost", "MsMpEng"] {
+            assert_eq!(fixes(windows), [BUSY], "{windows}");
+        }
+    }
+
+    #[test]
+    fn an_app_behind_several_slow_moments_is_named_when_the_pc_is_calm() {
+        let moment = |app: &str| Moment {
+            kind: Kind::Processor,
+            from: 0,
+            to: 60,
+            peak: 97.0,
+            app: app.to_lowercase(),
+            label: app.into(),
+        };
+        let mut f = healthy();
+        f.moments = Some(["Brave", "Steam", "Brave"].map(moment).to_vec());
+        assert_eq!(
+            titles(&f, Slow),
+            ["Your PC struggled 3 times in the last 7 days"]
+        );
+        f.moments.as_mut().unwrap().push(moment("Brave"));
+        assert_eq!(titles(&f, Slow), ["Brave was behind 3 slow moments"]);
     }
 
     #[test]
