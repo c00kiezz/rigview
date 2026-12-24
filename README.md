@@ -18,6 +18,7 @@ Rigview runs on Windows 10 and 11.
 |------|--------------|
 | **Home** | A mosaic of live tiles: processor, memory, graphics, network, drives, temperatures (CPU temperature too, with [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) running), the busiest apps, quick actions, status and last restart |
 | **Customize** (on Home) | Change Home while you look at it. Start from one of six setups, or drag, resize, add and remove tiles on a grid that keeps everything tidy. Show a tile as a number, graph, ring, bars or fill. Five sliders set the shape, spacing, color strength, number size and see-through, and there are five color sets, your own colors, or your theme's. The same panel holds the Windows quick actions, warning limits, themes, accent color, text size, compact layout, reduce motion and which pages show. Undo takes back any change to Home, and you can save your setups under a name and export them to a file for another PC |
+| **Diagnose** | Pick what's bothering you (it's slow, slow to start, hot or loud, it crashes, low on space) and Rigview works out why: a busy app, full memory, a struggling or failing drive, heat, too many startup apps, crashes, broken drivers and more. Each cause comes with what to do and a button that takes you there. Built-in checks, no AI |
 | **Storage** | See what's using your disk (a whole drive in seconds), search every file by name, size, date and type, clean up duplicates, old installers and big forgotten files, and sort a messy Downloads folder |
 | **Apps** | What's running grouped by app, with End task; switch startup apps on and off; every installed app with its size and Uninstall; and app updates in one click |
 | **Health** | Whether your drives are healthy and your battery is worn, how long since the last restart, Windows updates waiting or needing a restart, and CPU, memory and temperature over the last 24 hours |
@@ -55,7 +56,7 @@ Rigview runs on Windows 10 and 11.
   - [x] Tiles you drag, resize, add and remove on a tidy grid, with undo
   - [x] Six ready-made setups, five color sets, five tile styles and mood sliders
   - [x] One Customize panel for the look, tiles, buttons, warnings, themes, pages and saved setups
-- [ ] **v0.13:** AI helper: ask "why is my PC slow?" (off by default, bring your own API key)
+- [x] **v0.13:** Diagnose: Rigview works out why your PC is slow, hot or crashing by itself, with no AI and no API key
 - [ ] Later: macOS and Linux
 
 Windows comes first. The code keeps Windows-only parts separate so other platforms can be added.
@@ -65,7 +66,7 @@ Windows comes first. The code keeps Windows-only parts separate so other platfor
 - **No telemetry.** Rigview never phones home.
 - **Your files are never deleted for good.** Files you clean up go to the Recycle Bin, and you see the list first. Emptying the Recycle Bin always asks. Free up space only deletes temporary files and caches that Windows and apps make again, and shows how much each one holds first.
 - **No surprise system changes.** Anything that changes Windows asks you first, and nothing runs as admin unless you choose to.
-- **AI is opt-in.** It is off until you turn it on, and Rigview shows what it would send before sending it.
+- **No AI needed.** Diagnose uses fixed checks that run on your PC, and says so when it can't read something.
 
 ## Building from source
 

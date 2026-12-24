@@ -76,6 +76,21 @@ impl AppsPage {
         })
     }
 
+    /// Opens on the running apps, the ones using most processor or memory first.
+    pub fn show_running(&mut self, by_memory: bool) {
+        self.tab = Tab::Running;
+        self.sort = if by_memory { Sort::Memory } else { Sort::Cpu };
+        self.filter.clear();
+    }
+
+    pub fn show_startup(&mut self) {
+        self.tab = Tab::Startup;
+    }
+
+    pub fn show_updates(&mut self) {
+        self.tab = Tab::Updates;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if self
             .last

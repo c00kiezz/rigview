@@ -7,6 +7,7 @@ mod app_icon;
 mod apps;
 mod board;
 mod customize;
+mod diagnose;
 mod health;
 mod history;
 mod home;
@@ -42,6 +43,8 @@ use layout::{Item, Page};
 struct App {
     page: Page,
     home: home::Home,
+    diagnose: diagnose::DiagnosePage,
+    sensors: sensors::Sensors,
     storage: storage::Storage,
     apps: apps::AppsPage,
     health: health::HealthPage,
@@ -204,7 +207,29 @@ impl eframe::App for App {
                             .home
                             .ui(ui, &mut self.settings, tray, &mut self.actions);
                         if let Some(page) = go {
+                            // Home's Status tile says something is up: go straight to the checkup.
+                            if page == Page::Diagnose {
+                                self.diagnose.pick(diagnose::rules::Symptom::Everything);
+                            }
                             self.page = page;
+                            self.visits += 1;
+                        }
+                    }
+                    Page::Diagnose => {
+                        use diagnose::rules::Go;
+                        let go = self.diagnose.ui(ui, &self.sensors, &self.health.history);
+                        if let Some(go) = go {
+                            self.page = match go {
+                                Go::Storage => Page::Storage,
+                                Go::Health => Page::Health,
+                                Go::Busy | Go::Memory | Go::StartupApps | Go::Updates => Page::Apps,
+                            };
+                            match go {
+                                Go::Busy | Go::Memory => self.apps.show_running(go == Go::Memory),
+                                Go::StartupApps => self.apps.show_startup(),
+                                Go::Updates => self.apps.show_updates(),
+                                Go::Storage | Go::Health => {}
+                            }
                             self.visits += 1;
                         }
                     }
@@ -314,7 +339,9 @@ fn main() -> eframe::Result {
             );
             Ok(Box::new(App {
                 page: start,
-                home: home::Home::new(sensors)?,
+                home: home::Home::new(sensors.clone())?,
+                diagnose: diagnose::DiagnosePage::new(),
+                sensors,
                 storage: storage::Storage::new(
                     cc.storage
                         .and_then(|s| eframe::get_value(s, "last_scanned"))

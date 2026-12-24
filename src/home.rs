@@ -163,7 +163,7 @@ impl Stats {
             }
             Kind::Actions => Body::Buttons(actions.tile()),
             Kind::Status => {
-                opens = Some("Open Health");
+                opens = Some("Open Diagnose");
                 let drives: Vec<(String, u64, u64)> = self
                     .disks
                     .iter()
@@ -276,6 +276,7 @@ impl Home {
                 );
                 None
             }
+            Click::Tile(Kind::Status) => Some(Page::Diagnose),
             Click::Tile(_) => Some(Page::Health),
         }
     }
@@ -350,7 +351,7 @@ fn model(g: &sysinfo::Gpu) -> &str {
 }
 
 /// "C:" for the drive mounted at `C:\`.
-fn mount(d: &sysinfo::Disk) -> String {
+pub fn mount(d: &sysinfo::Disk) -> String {
     d.mount_point()
         .to_string_lossy()
         .trim_end_matches('\\')
@@ -358,7 +359,7 @@ fn mount(d: &sysinfo::Disk) -> String {
 }
 
 /// A drive as File Explorer names it: "Games (D:)", or "Local Disk (C:)" without a label.
-fn drive_name(label: &str, mount: &str) -> String {
+pub fn drive_name(label: &str, mount: &str) -> String {
     let label = label.trim();
     if label.contains(mount) {
         label.to_string()
@@ -389,7 +390,7 @@ fn push(history: &mut VecDeque<f32>, value: f32) {
 }
 
 /// Under 5% free is almost full; under 20% free is getting full.
-fn drive_level(free: u64, total: u64) -> Level {
+pub fn drive_level(free: u64, total: u64) -> Level {
     if total == 0 {
         return Level::Unknown;
     }

@@ -141,8 +141,8 @@ pub struct WindowsUpdate {
     pub restart: bool,
 }
 
-/// Asks Windows Update itself. Takes a few seconds to a minute: it checks online.
-pub fn windows_update() -> Result<WindowsUpdate, String> {
+/// Whether installed updates wait for a restart. Quick: it doesn't check online.
+pub fn restart_needed() -> Result<bool, String> {
     use windows::Win32::System::Com::*;
     use windows::Win32::System::UpdateAgent::*;
     let fail = |e: windows::core::Error| format!("Couldn't ask Windows Update: {}", e.message());
@@ -151,7 +151,17 @@ pub fn windows_update() -> Result<WindowsUpdate, String> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let info: ISystemInformation =
             CoCreateInstance(&SystemInformation, None, CLSCTX_INPROC_SERVER).map_err(fail)?;
-        let restart = info.RebootRequired().map_err(fail)?.0 != 0;
+        Ok(info.RebootRequired().map_err(fail)?.0 != 0)
+    }
+}
+
+/// Asks Windows Update itself. Takes a few seconds to a minute: it checks online.
+pub fn windows_update() -> Result<WindowsUpdate, String> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::UpdateAgent::*;
+    let fail = |e: windows::core::Error| format!("Couldn't ask Windows Update: {}", e.message());
+    let restart = restart_needed()?; // sets up COM on this thread too
+    unsafe {
         let session: IUpdateSession =
             CoCreateInstance(&UpdateSession, None, CLSCTX_INPROC_SERVER).map_err(fail)?;
         let found = session

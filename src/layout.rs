@@ -2,8 +2,8 @@
 //! with the settings. (Home's tiles are in `mosaic`.)
 //!
 //! Pages are saved by name, not as enums, so a save from a newer or older Rigview
-//! never fails to load: names it doesn't know are dropped, and ones the save lacks are added
-//! at the end, shown.
+//! never fails to load: names it doesn't know are dropped, and ones the save lacks are added,
+//! shown, after the page they normally follow.
 
 use eframe::egui;
 use egui_phosphor::regular as icon;
@@ -14,6 +14,7 @@ use crate::widgets;
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Page {
     Home,
+    Diagnose,
     Storage,
     Apps,
     Health,
@@ -40,6 +41,7 @@ pub trait Item: Copy + PartialEq + 'static {
 impl Item for Page {
     const ALL: &'static [Page] = &[
         Page::Home,
+        Page::Diagnose,
         Page::Storage,
         Page::Apps,
         Page::Health,
@@ -50,6 +52,7 @@ impl Item for Page {
     fn key(self) -> &'static str {
         match self {
             Page::Home => "home",
+            Page::Diagnose => "diagnose",
             Page::Storage => "storage",
             Page::Apps => "apps",
             Page::Health => "health",
@@ -61,6 +64,7 @@ impl Item for Page {
     fn icon(self) -> &'static str {
         match self {
             Page::Home => icon::HOUSE,
+            Page::Diagnose => icon::STETHOSCOPE,
             Page::Storage => icon::HARD_DRIVES,
             Page::Apps => icon::APP_WINDOW,
             Page::Health => icon::HEARTBEAT,
@@ -72,6 +76,7 @@ impl Item for Page {
     fn name(self) -> &'static str {
         match self {
             Page::Home => "Home",
+            Page::Diagnose => "Diagnose",
             Page::Storage => "Storage",
             Page::Apps => "Apps",
             Page::Health => "Health",
@@ -117,8 +122,8 @@ impl Default for Layout {
     }
 }
 
-/// Drops names `T` doesn't know and repeats, adds the ones missing at the end, shown, and
-/// shows the locked ones.
+/// Drops names `T` doesn't know and repeats, adds the ones missing, shown, after
+/// the one they normally follow, and shows the locked ones.
 pub fn clean<T: Item>(entries: &mut Vec<Entry>) {
     let mut seen = Vec::new();
     entries.retain(|e| match T::from_key(&e.key) {
@@ -128,12 +133,17 @@ pub fn clean<T: Item>(entries: &mut Vec<Entry>) {
         }
         _ => false,
     });
-    for &item in T::ALL {
+    for (n, &item) in T::ALL.iter().enumerate() {
         if !seen.contains(&item) {
-            entries.push(Entry {
+            // Everything before `item` in ALL is in the list by now.
+            let after = n
+                .checked_sub(1)
+                .and_then(|n| entries.iter().position(|e| e.key == T::ALL[n].key()));
+            let entry = Entry {
                 key: item.key().into(),
                 shown: true,
-            });
+            };
+            entries.insert(after.map_or(0, |i| i + 1), entry);
         }
     }
     for e in entries.iter_mut() {
@@ -296,16 +306,18 @@ mod tests {
         };
         l.clean();
         let pages: Vec<_> = l.pages().collect();
-        // Unknown and repeated names go, Settings can't stay hidden, new pages come last.
+        // Unknown and repeated names go, Settings can't stay hidden, and new pages come
+        // after the one they normally follow (Diagnose after Home, though Home is hidden).
         assert_eq!(
             pages,
             [
                 Page::Storage,
-                Page::Settings,
                 Page::Apps,
                 Page::Health,
                 Page::Tweaks,
-                Page::Actions
+                Page::Actions,
+                Page::Diagnose,
+                Page::Settings
             ]
         );
         assert_eq!(l.start(), Page::Storage);
@@ -315,9 +327,9 @@ mod tests {
     fn a_hidden_start_page_opens_the_first_shown_one() {
         let mut l = Layout::default();
         l.pages[0].shown = false; // Home
-        assert_eq!(l.start(), Page::Storage);
+        assert_eq!(l.start(), Page::Diagnose);
         l.start = "nonsense".into();
-        assert_eq!(l.start(), Page::Storage);
+        assert_eq!(l.start(), Page::Diagnose);
     }
 
     #[test]

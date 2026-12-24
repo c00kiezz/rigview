@@ -3,7 +3,7 @@
 //! tweaks that each say what they cost and how risky they are. Every switch can be undone.
 
 mod list;
-mod system;
+pub mod system;
 
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
