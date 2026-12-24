@@ -41,6 +41,8 @@ pub struct Settings {
     /// Percent free under which a drive counts as almost full.
     pub full_limit: f32,
     pub hotkey: Hotkey,
+    /// Whether Diagnose remembers slow moments.
+    pub remember: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             hot_limit: Limits::default().hot,
             full_limit: Limits::default().full as f32 * 100.0,
             hotkey: Hotkey::default(),
+            remember: true,
         }
     }
 }

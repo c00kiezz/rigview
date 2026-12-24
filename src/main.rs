@@ -80,6 +80,9 @@ impl eframe::App for App {
             self.start_hidden = false;
             tray::hide_app();
         }
+        self.diagnose
+            .moments
+            .set_on(self.settings.settings.remember);
         // In the tray nobody sees the window: draw nothing, and let go of the Storage scan
         // (hundreds of MB on a full drive; it scans again when Storage opens). One frame every
         // 30 s keeps eframe autosaving the history.
@@ -217,16 +220,20 @@ impl eframe::App for App {
                     }
                     Page::Diagnose => {
                         use diagnose::rules::Go;
-                        let go = self.diagnose.ui(ui, &self.sensors, &self.health.history);
+                        let go = self.diagnose.ui(
+                            ui,
+                            &self.sensors,
+                            &self.health.history,
+                            &mut self.settings.settings.remember,
+                        );
                         if let Some(go) = go {
                             self.page = match go {
                                 Go::Storage => Page::Storage,
                                 Go::Health => Page::Health,
-                                Go::Busy | Go::Memory | Go::StartupApps | Go::Updates => Page::Apps,
+                                Go::Busy | Go::Memory | Go::Updates => Page::Apps,
                             };
                             match go {
                                 Go::Busy | Go::Memory => self.apps.show_running(go == Go::Memory),
-                                Go::StartupApps => self.apps.show_startup(),
                                 Go::Updates => self.apps.show_updates(),
                                 Go::Storage | Go::Health => {}
                             }
@@ -268,6 +275,7 @@ impl eframe::App for App {
         eframe::set_value(storage, "settings", &self.settings.settings);
         eframe::set_value(storage, "profiles", &self.settings.profiles);
         eframe::set_value(storage, "history", &self.health.history.samples());
+        eframe::set_value(storage, "moments", &self.diagnose.moments.list());
     }
 }
 
@@ -337,10 +345,17 @@ fn main() -> eframe::Result {
                     .unwrap_or_default(),
                 sensors.clone(),
             );
+            let moments = diagnose::moments::Moments::start(
+                cc.storage
+                    .and_then(|s| eframe::get_value(s, "moments"))
+                    .unwrap_or_default(),
+                settings.settings.remember,
+                sensors.clone(),
+            );
             Ok(Box::new(App {
                 page: start,
                 home: home::Home::new(sensors.clone())?,
-                diagnose: diagnose::DiagnosePage::new(),
+                diagnose: diagnose::DiagnosePage::new(moments),
                 sensors,
                 storage: storage::Storage::new(
                     cc.storage

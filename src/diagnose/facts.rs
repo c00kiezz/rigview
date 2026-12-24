@@ -10,6 +10,7 @@ use windows::Win32::System::Performance::*;
 use windows::core::HSTRING;
 
 use super::events::{self, Events};
+use super::moments::Moment;
 use crate::health::checks::{self, Level};
 use crate::history::Sample;
 use crate::sensors::Reading;
@@ -37,6 +38,8 @@ pub struct Facts {
     pub health: Option<Vec<(String, Level)>>,
     pub temps: Vec<Reading>,
     pub day: Vec<Sample>,
+    /// The slow moments of the last week, unless that's switched off.
+    pub moments: Option<Vec<Moment>>,
     pub uptime: Option<u64>,
     /// Windows updates are installed but need a restart.
     pub restart_needed: Option<bool>,
@@ -64,6 +67,30 @@ pub struct AppUse {
     pub io: u64,
 }
 
+/// The numbers a fix can change, to compare before and after.
+#[derive(Clone, Copy, Default)]
+pub struct Numbers {
+    pub cpu: f32,
+    /// Percent of the memory in use.
+    pub memory: f32,
+    pub startup: usize,
+    /// Free bytes on the Windows drive.
+    pub free: u64,
+    pub power_saver: Option<bool>,
+}
+
+impl Facts {
+    pub fn numbers(&self) -> Numbers {
+        Numbers {
+            cpu: self.cpu,
+            memory: self.mem_used as f32 / self.mem_total.max(1) as f32 * 100.0,
+            startup: self.startup.len(),
+            free: self.drives.iter().find(|d| d.system).map_or(0, |d| d.free),
+            power_saver: self.power_saver,
+        }
+    }
+}
+
 pub struct Space {
     pub name: String,
     pub free: u64,
@@ -73,16 +100,22 @@ pub struct Space {
 }
 
 /// Takes about ten seconds. `step` counts up to `STEPS`.
-pub fn gather(temps: Vec<Reading>, day: Vec<Sample>, step: &AtomicU32) -> Facts {
+pub fn gather(
+    temps: Vec<Reading>,
+    day: Vec<Sample>,
+    moments: Option<Vec<Moment>>,
+    step: &AtomicU32,
+) -> Facts {
     let next = || {
         step.fetch_add(1, Ordering::Relaxed);
     };
     let mut f = Facts {
         temps,
         day,
+        moments,
         ..Default::default()
     };
-    let windows_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let windows_drive = windows_drive();
     watch(&mut f, &windows_drive, &next);
     if let Ok(disks) = Disks::new_with_refreshed_list() {
         for d in disks.iter().filter(|d| d.total_space() > 0) {
@@ -126,6 +159,21 @@ pub fn gather(temps: Vec<Reading>, day: Vec<Sample>, step: &AtomicU32) -> Facts 
     f
 }
 
+/// The drive Windows is on, like "C:".
+pub fn windows_drive() -> String {
+    std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())
+}
+
+/// Bytes an app read and wrote between the last two refreshes.
+pub fn io(sys: &System, app: &crate::apps::App) -> u64 {
+    app.pids
+        .iter()
+        .filter_map(|&pid| sys.process(sysinfo::Pid::from_u32(pid)))
+        .map(|p| p.disk_usage())
+        .map(|d| d.read_bytes + d.written_bytes)
+        .sum()
+}
+
 /// Processor, memory and drive use over `WATCH` seconds, in total and per app.
 fn watch(f: &mut Facts, windows_drive: &str, next: &impl Fn()) {
     let Ok(mut sys) = System::new() else {
@@ -145,13 +193,7 @@ fn watch(f: &mut Facts, windows_drive: &str, next: &impl Fn()) {
             if app.pids.contains(&std::process::id()) {
                 continue;
             }
-            let io: u64 = app
-                .pids
-                .iter()
-                .filter_map(|&pid| sys.process(sysinfo::Pid::from_u32(pid)))
-                .map(|p| p.disk_usage())
-                .map(|d| d.read_bytes + d.written_bytes)
-                .sum();
+            let io = io(&sys, &app);
             let sum = apps.entry(app.name.clone()).or_insert(AppUse {
                 name: app.name,
                 label: String::new(),
@@ -171,9 +213,7 @@ fn watch(f: &mut Facts, windows_drive: &str, next: &impl Fn()) {
     f.mem_total = sys.total_memory();
     f.apps = apps.into_values().collect();
     if let Some(c) = counters {
-        let (idle, speed) = c.averages();
-        f.disk_busy = drive_idle(&idle, windows_drive).map(|i| (100.0 - i).clamp(0.0, 100.0));
-        f.speed = speed;
+        (f.disk_busy, f.speed) = c.averages(windows_drive);
     }
 }
 
@@ -189,15 +229,16 @@ fn drive_idle(disks: &[(String, f64)], drive: &str) -> Option<f32> {
         .map(|(_, idle)| *idle as f32)
 }
 
-/// Two of Windows' performance counters, averaged from `open` to `averages`.
-struct Counters {
+/// Two of Windows' performance counters, averaged from `open` or the last
+/// `averages` to the next one.
+pub struct Counters {
     query: PDH_HQUERY,
     idle: PDH_HCOUNTER,
     speed: PDH_HCOUNTER,
 }
 
 impl Counters {
-    fn open() -> Option<Self> {
+    pub fn open() -> Option<Self> {
         unsafe {
             let mut c = Self {
                 query: PDH_HQUERY::default(),
@@ -222,15 +263,18 @@ impl Counters {
         }
     }
 
-    /// Idle percent per disk, and the processor's speed in percent of its rated speed.
-    fn averages(&self) -> (Vec<(String, f64)>, Option<f32>) {
+    /// Percent of the time `drive` was working, and the processor's speed in percent of its
+    /// rated speed.
+    pub fn averages(&self, drive: &str) -> (Option<f32>, Option<f32>) {
         unsafe {
             if PdhCollectQueryData(self.query) != 0 {
-                return (Vec::new(), None);
+                return (None, None);
             }
         }
         let speed = self.values(self.speed).first().map(|(_, v)| *v as f32);
-        (self.values(self.idle), speed.filter(|s| *s > 0.0))
+        let busy =
+            drive_idle(&self.values(self.idle), drive).map(|i| (100.0 - i).clamp(0.0, 100.0));
+        (busy, speed.filter(|s| *s > 0.0))
     }
 
     fn values(&self, counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
@@ -329,7 +373,7 @@ mod tests {
     #[ignore = "watches this PC for about ten seconds"]
     fn live_diagnosis() {
         use super::super::rules::{Symptom, causes, check, quiet};
-        let f = gather(Vec::new(), Vec::new(), &AtomicU32::new(0));
+        let f = gather(Vec::new(), Vec::new(), None, &AtomicU32::new(0));
         println!(
             "cpu {:.1}%, drive busy {:?}, speed {:?}, hard disk {:?}, saver {:?}, restart {:?}, devices {:?}, events {:?}",
             f.cpu,

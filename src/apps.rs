@@ -83,10 +83,6 @@ impl AppsPage {
         self.filter.clear();
     }
 
-    pub fn show_startup(&mut self) {
-        self.tab = Tab::Startup;
-    }
-
     pub fn show_updates(&mut self) {
         self.tab = Tab::Updates;
     }
