@@ -110,7 +110,7 @@ impl DiagnosePage {
                     }
                     Some(Press::Fix(Fix::Go(place))) => go = Some(place),
                     Some(Press::Fix(Fix::Open(_, target))) => {
-                        if let Err(e) = crate::open(target) {
+                        if let Err(e) = crate::open(&tool(target)) {
                             self.status = format!("Couldn't open it: {e}");
                         }
                     }
@@ -141,6 +141,15 @@ impl DiagnosePage {
         });
         ctx.request_repaint_after(Duration::from_millis(200));
     }
+}
+
+/// The full path of a Windows tool: Explorer doesn't look for a bare name. Pages stay as they are.
+fn tool(target: &str) -> String {
+    if target.contains(':') {
+        return target.into();
+    }
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{windows}\System32\{target}")
 }
 
 /// Windows' Balanced power plan, the same on every PC.

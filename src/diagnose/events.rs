@@ -9,9 +9,12 @@ use windows::core::HSTRING;
 /// What went wrong in the last 7 days.
 #[derive(Default, Debug, PartialEq)]
 pub struct Events {
-    pub blue_screens: usize,
+    /// The stop code of each blue screen, 0 when Windows didn't log one.
+    pub blue_screens: Vec<u32>,
     /// Starts that didn't follow a normal shut down. Blue screens count here too.
     pub sudden_stops: usize,
+    /// The sudden stops for which Windows noticed the power button being pressed.
+    pub power_button: usize,
     /// The graphics driver stopped and Windows restarted it.
     pub graphics: usize,
     pub bad_blocks: usize,
@@ -31,12 +34,18 @@ pub fn last_week() -> Option<Events> {
 fn count(events: &[String]) -> Events {
     let mut out = Events::default();
     let mut apps: HashMap<String, (String, usize)> = HashMap::new();
-    for (provider, id, data) in events.iter().filter_map(|x| parse(x)) {
+    for xml in events {
+        let Some((provider, id, data)) = parse(xml) else {
+            continue;
+        };
         match (provider, id) {
             ("Microsoft-Windows-WER-SystemErrorReporting" | "BugCheck", 1001) => {
-                out.blue_screens += 1
+                out.blue_screens.push(stop_code(data.as_deref()))
             }
-            ("Microsoft-Windows-Kernel-Power", 41) => out.sudden_stops += 1,
+            ("Microsoft-Windows-Kernel-Power", 41) => {
+                out.sudden_stops += 1;
+                out.power_button += pressed(xml) as usize;
+            }
             ("Display", 4101) => out.graphics += 1,
             ("disk" | "Disk", 7) => out.bad_blocks += 1,
             ("Microsoft-Windows-WHEA-Logger", 18) => out.hardware += 1,
@@ -53,6 +62,22 @@ fn count(events: &[String]) -> Events {
     out.apps
         .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
+}
+
+/// The number in "0x0000012b (0xffff…, 0x…)".
+fn stop_code(data: Option<&str>) -> u32 {
+    data.and_then(|d| d.split_whitespace().next()?.strip_prefix("0x"))
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .unwrap_or(0)
+}
+
+/// Whether a sudden stop's event holds the time the power button was pressed.
+fn pressed(xml: &str) -> bool {
+    ['\'', '"'].iter().any(|q| {
+        xml.split_once(&format!("Name={q}PowerButtonTimestamp{q}>"))
+            .and_then(|(_, rest)| rest.split('<').next())
+            .is_some_and(|time| time.trim() != "0")
+    })
 }
 
 /// An event's source, its number and its first piece of data (the program, for app crashes).
@@ -159,6 +184,21 @@ mod tests {
                 41,
                 "<Data Name='BugcheckCode'>0</Data>",
             ),
+            event(
+                "Microsoft-Windows-Kernel-Power",
+                41,
+                "<Data Name='BugcheckCode'>0</Data><Data Name='PowerButtonTimestamp'>133</Data>",
+            ),
+            event(
+                "Microsoft-Windows-Kernel-Power",
+                41,
+                "<Data Name='BugcheckCode'>299</Data><Data Name='PowerButtonTimestamp'>0</Data>",
+            ),
+            event(
+                "Microsoft-Windows-WER-SystemErrorReporting",
+                1001,
+                "<Data Name='param1'>0x0000012b (0xffffffffc00002c4, 0x1)</Data>",
+            ),
             event("Microsoft-Windows-WER-SystemErrorReporting", 1001, ""),
             event("Display", 4101, "<Data>nvlddmkm</Data>"),
             // The same number from another source means something else.
@@ -170,8 +210,9 @@ mod tests {
         assert_eq!(
             e,
             Events {
-                blue_screens: 1,
-                sudden_stops: 1,
+                blue_screens: vec![0x12B, 0],
+                sudden_stops: 3,
+                power_button: 1,
                 graphics: 1,
                 ..Default::default()
             }

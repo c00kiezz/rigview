@@ -616,6 +616,31 @@ fn times(n: usize) -> String {
     }
 }
 
+/// What the stop codes point to: why, what to do, and the button.
+fn blue_screen(codes: &[u32]) -> (&'static str, &'static str, Option<Fix>) {
+    // MEMORY_MANAGEMENT, PFN_LIST_CORRUPT and FAULTY_HARDWARE_CORRUPTED_PAGE.
+    if codes.iter().any(|c| [0x1A, 0x4E, 0x12B].contains(c)) {
+        return (
+            "It stopped with a blue screen in the last 7 days, and the error code points to damaged data in memory. A bad memory stick can do that.",
+            "Save your work and run Windows' memory test. It restarts the PC and takes a while. If you overclocked the memory, put it back to normal first.",
+            Some(Fix::Open("Open the memory test", "mdsched.exe")),
+        );
+    }
+    // MACHINE_CHECK_EXCEPTION and WHEA_UNCORRECTABLE_ERROR.
+    if codes.iter().any(|c| [0x9C, 0x124].contains(c)) {
+        return (
+            "It stopped with a blue screen in the last 7 days, and the error code points to a part rather than a program.",
+            "Check that the PC doesn't get too hot, and undo any overclocking. If it keeps happening, have the PC looked at.",
+            None,
+        );
+    }
+    (
+        "It stopped with a blue screen in the last 7 days. That's usually a driver, and sometimes memory or another part.",
+        "Install every Windows update, including the optional driver updates. Undo any hardware or driver you added just before it began.",
+        Some(WINDOWS_UPDATE),
+    )
+}
+
 fn crashes(f: &Facts) -> Vec<Finding> {
     let Some(e) = &f.events else {
         return Vec::new();
@@ -650,28 +675,39 @@ fn crashes(f: &Facts) -> Vec<Finding> {
             None,
         ));
     }
-    if e.blue_screens > 0 {
+    let codes = &e.blue_screens;
+    if !codes.is_empty() {
+        let (why, advice, fix) = blue_screen(codes);
         found.push(finding(
             Weight::Big,
             icon::SMILEY_SAD,
-            format!("Windows crashed {}", times(e.blue_screens)),
-            "It stopped with a blue screen in the last 7 days. That's usually a driver, and sometimes memory or another part.",
-            "Install every Windows update, including the optional driver updates. Undo any hardware or driver you added just before it began.",
-            Some(WINDOWS_UPDATE),
+            format!("Windows crashed {}", times(codes.len())),
+            why,
+            advice,
+            fix,
         ));
     }
     // A blue screen restarts the PC, so Windows logs a sudden stop for each one too.
-    let sudden = e.sudden_stops.saturating_sub(e.blue_screens);
+    let sudden = e.sudden_stops.saturating_sub(codes.len());
     if sudden > 0 {
+        let mut why = String::from(
+            "This was in the last 7 days. A power cut or holding the power button does it, and so does overheating or a weak power supply.",
+        );
+        if e.power_button > 0 {
+            why += &format!(
+                " Windows noticed the power button being pressed {}.",
+                times(e.power_button)
+            );
+        }
         found.push(finding(
-            if sudden >= 3 {
-                Weight::Big
-            } else {
-                Weight::Some
+            match sudden.saturating_sub(e.power_button) {
+                0 => Weight::Small,
+                1 | 2 => Weight::Some,
+                _ => Weight::Big,
             },
             icon::PLUG,
             format!("The PC went off without shutting down {}", times(sudden)),
-            "This was in the last 7 days. A power cut or holding the power button does it, and so does overheating or a weak power supply.",
+            &why,
             "If you didn't turn it off yourself, check the cables and see if the PC gets hot.",
             None,
         ));
@@ -858,7 +894,7 @@ mod tests {
         let mut f = healthy();
         f.system_hdd = Some(true);
         f.events = Some(Events {
-            blue_screens: 2,
+            blue_screens: vec![0xD1, 0],
             sudden_stops: 2,
             ..Default::default()
         });
@@ -866,6 +902,30 @@ mod tests {
         // Each blue screen is logged as a sudden stop too, and is counted once.
         assert_eq!(titles(&f, Crash), ["Windows crashed twice"]);
         assert!(titles(&f, Space).is_empty());
+    }
+
+    #[test]
+    fn a_blue_screens_code_decides_the_advice() {
+        let fix = |codes: &[u32]| blue_screen(codes).2;
+        assert_eq!(fix(&[0xD1]), Some(WINDOWS_UPDATE));
+        assert_eq!(fix(&[0x124]), None);
+        let memory = Fix::Open("Open the memory test", "mdsched.exe");
+        assert_eq!(fix(&[0xD1, 0x12B]), Some(memory));
+    }
+
+    #[test]
+    fn switching_the_pc_off_by_hand_is_only_a_small_thing() {
+        let weight = |power_button| {
+            let mut f = healthy();
+            f.events = Some(Events {
+                sudden_stops: 2,
+                power_button,
+                ..Default::default()
+            });
+            causes(&check(&f), Crash)[0].weight
+        };
+        assert_eq!(weight(2), Weight::Small);
+        assert_eq!(weight(1), Weight::Some);
     }
 
     #[test]
